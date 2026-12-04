@@ -1,0 +1,57 @@
+# ANYfeGame plan and state
+
+Updated 2026-12-04. Local repo only, nothing pushed.
+
+## Done
+G0-G4: beams, plates, supports, loads, gravity, move tool, save/open, challenges.
+Codex review round 1 (3 high, 6 medium) and round 2 (5 high, 8 medium) fixed, each
+with regression tests that fail on the reviewed commit. Round 3 has NOT been run.
+
+Contract decisions taken in round 2, for the owner to confirm:
+- Utilisation is an engineering check, not a certified peak stress (see the
+  module text in `src/anyfegame/solve.py`). Plates are a mesh estimate.
+- Anything that touches must meet at nodes or the pieces are refused.
+- Own weight is applied at the nodes.
+
+## Next: G5 real time (owner requirement 2026-12-04)
+"This is a game. Close to real-time solves are needed. Presolving, warming,
+premeshing etc."
+
+Baseline on the development PC (min of 5, whole `solve()` per change):
+- 3-beam portal: about 11 ms
+- 2x2 m plate on legs (294 DOF): 95 ms
+- 6x6 m plate on legs (1158 DOF): 918 ms
+- 310-beam frame (12444 DOF): about 850 ms
+
+Where the 6x6 plate time goes:
+- On a model that already exists: solve_linear 146 ms (assembly 148, factor 9),
+  shell stress 191 ms, reactions 43 ms, build 44 ms: about 430 ms.
+- A freshly built model costs about twice that: first-use set-up of the
+  qualified shell elements is repeated on every edit.
+- A session re-solve with gravity still took 130-190 ms: the load vector is
+  rebuilt over all shells.
+- 310-beam frame: assembly 234 ms, beam section forces 274 ms (one solver call
+  per element), reactions 204 ms before the K u - F change.
+
+Leads, in the order to try (measure each, keep results identical):
+1. Keep the model alive on the server between edits; rebuild only when the
+   structure changes, re-solve through AnalysisSession when only loads change.
+2. Incremental edits on the live model (add/remove elements, bump_revision,
+   set_element_activity) instead of a rebuild.
+3. Cheaper recovery: beam section forces in one vectorised pass; shell stress
+   only for elements whose displacements changed, or computed after the
+   displacements are sent (two-stage answer: shape first, colours next).
+4. Solve while dragging at a coarser plate pitch, full pitch on release.
+5. Solver side (hand to the ANYfeSolver owner session, do not edit there):
+   per-element authority guards dominate the shell path; compute_reactions and
+   get_load_vector with gravity are slow for shells.
+6. Stateful transport (WebSocket) and a warm worker so nothing waits on import.
+
+Acceptance for G5: a stated latency budget per model size, measured before and
+after with the same script, results bit-identical to the current route.
+
+## Solver findings to hand over (not fixed in ANYfeSolver)
+1. BeamElement.compute_stresses von_mises: signed biaxial bending cancels and
+   element-average curvature misses the end peak.
+2. Torsion stress default uses 2A instead of J/r without `torsion_modulus`.
+3. compute_reactions: about 1 s for 144 qualified E4-PL shells with gravity.

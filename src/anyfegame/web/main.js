@@ -64,8 +64,15 @@ function validPieces(p) {
   for (const name of ["beams", "plates", "supports", "loads"]) {
     if (!Array.isArray(p[name]) || !p[name].every((x) => x && typeof x === "object")) return false;
   }
+  // Same size limit as the server, so a huge plate is never meshed here either.
+  const small = (q) => {
+    const c = q.corners.map(v3);
+    const nx = Math.max(c[0].distanceTo(c[1]), c[3].distanceTo(c[2])) / PITCH;
+    const ny = Math.max(c[1].distanceTo(c[2]), c[0].distanceTo(c[3])) / PITCH;
+    return nx * ny <= 20000;
+  };
   return p.beams.every((b) => isTriple(b.a) && isTriple(b.b))
-    && p.plates.every((q) => Array.isArray(q.corners) && q.corners.length === 4 && q.corners.every(isTriple))
+    && p.plates.every((q) => Array.isArray(q.corners) && q.corners.length === 4 && q.corners.every(isTriple) && small(q))
     && p.supports.every((s) => isTriple(s.p))
     && p.loads.every((l) => isTriple(l.p) && isTriple(l.f));
 }
@@ -182,7 +189,7 @@ function sectionOf(name) {
 }
 
 // ---------- plates (geometry shared with the server rules) ----------
-const count = (length) => Math.max(1, Math.ceil(length / PITCH - 1e-9));
+const count = (length) => Math.max(2, Math.ceil(length / PITCH - 1e-9));
 function plateGrid(corners) {
   const c = corners.map(v3);
   const nx = count(Math.max(c[0].distanceTo(c[1]), c[3].distanceTo(c[2])));
@@ -407,6 +414,7 @@ function showChallenge() {
     [ok && r.max_utilisation < 1, "Nothing yields (below 100 %)"],
     [ok && r.max_displacement <= challenge.maxDeflection,
       `Deflection at most ${(challenge.maxDeflection * 1000).toFixed(0)} mm`],
+    [!drag && pieces.supports.every((s) => challenge.supportOk(s.p)), "Supports stand where allowed"],
   ];
   $("challengeTitle").textContent = challenge.title;
   $("challengeText").textContent = challenge.text;
@@ -548,7 +556,15 @@ function eraseAtMouse() {
       const b = s[(k + 1) % 4];
       return (b.x - a.x) * (mouse.y - a.y) - (b.y - a.y) * (mouse.x - a.x);
     });
-    if (sides.every((x) => x >= 0) || sides.every((x) => x <= 0)) consider("plates", i, 13);
+    if (sides.every((x) => x >= 0) || sides.every((x) => x <= 0)) {
+      // Of the plates under the pointer, the one nearest the camera.
+      const centre = q.corners.map(v3).reduce((a, c) => a.add(c), new THREE.Vector3()).multiplyScalar(0.25);
+      const depth = camera.position.distanceTo(centre);
+      if (bestDistance > 13 || (best && best[0] === "plates" && depth < best[2])) {
+        best = ["plates", i, depth];
+        bestDistance = 13;
+      }
+    }
   });
   if (!best) return;
   snapshot();
@@ -651,6 +667,7 @@ function endDrag() {
     return;
   }
   history.push(finished.before);
+  showStatus();   // the challenge checks wait for the drag to end
 }
 
 // ---------- files ----------
@@ -829,7 +846,12 @@ $("file").addEventListener("change", async () => {
   $("file").value = "";
 });
 $("mode").addEventListener("change", () => { const next = $("mode").value; $("mode").value = mode; save(); setMode(next); $("mode").blur(); });
-$("gravity").addEventListener("change", () => { snapshot(); pieces.gravity = $("gravity").checked; changed(); });
+$("gravity").addEventListener("change", () => {
+  endDrag();
+  snapshot();
+  pieces.gravity = $("gravity").checked;
+  changed();
+});
 $("load").addEventListener("input", () => { $("loadValue").textContent = `${$("load").value} kN`; });
 $("q").addEventListener("input", () => { $("qValue").textContent = `${$("q").value} kN/m2`; });
 $("scale").addEventListener("input", () => { if (Number($("scale").value) === 0) $("scaleValue").textContent = "auto"; redraw(); });

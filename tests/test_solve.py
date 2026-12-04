@@ -200,7 +200,7 @@ def test_aluminium_chs_cantilever_uses_its_own_stiffness_and_yield():
     steel = solve({**pieces, "beams": [_beam(1, [0, 0, 0], [0, length, 0], "chs219.1x8", "steel")]})
     ratio = result["max_utilisation"] / steel["max_utilisation"]
     # Same load, same section forces: utilisation scales with the yield strength.
-    assert ratio == pytest.approx(STEEL["fy"] / alu["fy"], rel=1e-9)
+    assert ratio == pytest.approx(STEEL["fy"] / alu["fy"], rel=1e-3)  # shear term varies with nu
 
 
 def test_mixed_materials_share_one_model():
@@ -584,3 +584,133 @@ def test_reactions_match_the_solver_reaction_routine():
     for support, out in zip(layout["supports"], game["supports"]):
         expected = np.asarray(oracle.get(support["node"], np.zeros(6)))
         assert np.allclose(out["force"] + out["moment"], expected, rtol=1e-9, atol=1e-9 * scale)
+
+
+# ---------- review findings (Codex round 2) ----------
+
+def _torque_on_shaft(section, torque):
+    return {
+        "beams": [_beam(1, [0, 0, 0], [1, 0, 0], section), _beam(2, [1, -1, 0], [1, 1, 0], "shs400x16")],
+        "supports": [{"id": 1, "p": [0, 0, 0], "kind": "fixed"}],
+        "loads": [
+            {"id": 1, "p": [1, 1, 0], "f": [0, 0, torque / 2]},
+            {"id": 2, "p": [1, -1, 0], "f": [0, 0, -torque / 2]},
+        ],
+        "gravity": False,
+    }
+
+
+def test_shs_torsion_uses_the_hollow_section_torsion_modulus():
+    b, t, torque = 0.060, 0.004, 5.0e3
+    enclosed, perimeter = (b - t) ** 2, 4 * (b - t)
+    constant = 4 * enclosed**2 * t / perimeter + perimeter * t**3 / 3
+    tau = torque * (t + 2 * enclosed / perimeter) / constant
+    result = solve(_torque_on_shaft("shs60x4", torque))
+    shaft = max(result["beams"][0]["util"])
+    assert shaft == pytest.approx(3**0.5 * tau / STEEL["fy"], rel=1e-9)
+    assert shaft > 1.10
+
+
+def test_chs_shear_uses_the_inner_wall_peak():
+    from anyfegame.solve import beam_stress
+
+    section = SECTIONS["chs114.3x5"]
+    d, t = section["width"], section["wall"]
+    mean = 1.0 * ((d**3 - (d - 2 * t) ** 3) / 12) / (section["props"]["Iy"] * 2 * t)
+    peak = beam_stress("chs", section, 0.3, np.array([0, 0, 1.0, 0, 0, 0])) / 3**0.5
+    assert 1.03 * mean < peak < 1.05 * mean
+
+
+def test_plate_root_stress_is_not_hidden_by_sampling():
+    pieces = {
+        "plates": [_plate(1, [[0, 0, 0], [0.4, 0, 0], [0.4, 0.4, 0], [0, 0.4, 0]], 0.02)],
+        "supports": [{"id": k, "p": [0, 0.2 * k, 0], "kind": "fixed"} for k in range(3)],
+        "loads": [{"id": 9, "p": [0.4, 0, 0], "f": [0, 0, -15.0e3]},
+                  {"id": 10, "p": [0.4, 0.4, 0], "f": [0, 0, -15.0e3]}],
+        "gravity": False,
+    }
+    result = solve(pieces)
+    assert result["status"] == "ok"
+    assert result["plates"][0]["nx"] == 2
+    assert result["max_utilisation"] > 1.09
+
+
+def test_contact_with_a_plate_between_its_grid_points_is_refused():
+    strip = _plate(1, [[0.15, 0, 0], [0.25, 0, 0], [0.25, 0.4, 0], [0.15, 0.4, 0]])
+    base = {"supports": [{"id": 1, "p": [0.15, 0, 0], "kind": "fixed"}], "loads": []}
+    crossing = solve({**base, "plates": [strip], "beams": [_beam(2, [0.10, 0.20, 0], [0.50, 0.20, 0])]})
+    wall = _plate(3, [[0, 0.20, 0], [0.40, 0.20, 0], [0.40, 0.20, 0.4], [0, 0.20, 0.4]])
+    tee = solve({**base, "plates": [strip, wall]})
+    assert crossing["status"] == "invalid" and set(crossing) == {"status", "message"}
+    assert tee["status"] == "invalid"
+
+
+def test_plates_on_top_of_each_other_are_refused():
+    def two(second):
+        first = _plate(1, [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]])
+        return solve({"plates": [first, second], "supports": [{"id": 1, "p": [0, 0, 0], "kind": "fixed"}],
+                      "loads": []})["status"]
+
+    assert two(_plate(2, [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]])) == "invalid"
+    assert two(_plate(2, [[0.5, 0.5, 0], [1.5, 0.5, 0], [1.5, 1.5, 0], [0.5, 1.5, 0]])) == "invalid"
+    assert two(_plate(2, [[-0.25, 0.4, 0], [1.25, 0.4, 0], [1.25, 0.6, 0], [-0.25, 0.6, 0]])) == "invalid"
+    assert two(_plate(2, [[1, 0, 0], [2, 0, 0], [2, 1, 0], [1, 1, 0]])) == "ok"        # side by side
+    assert two(_plate(2, [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]])) == "ok"        # wall on the edge
+
+
+def test_vertical_beam_carries_its_own_weight():
+    result = solve({
+        "beams": [_beam(1, [0, 0, 0], [0, 0, 1])],
+        "supports": [{"id": 1, "p": [0, 0, 0], "kind": "fixed"}],
+        "loads": [],
+        "gravity": True,
+    })
+    assert result["max_utilisation"] >= STEEL["density"] * 9.81 * 1.0 / STEEL["fy"]
+
+
+def test_plate_load_on_a_trapezoid_keeps_its_resultant():
+    pieces = {
+        "plates": [_plate(1, [[0, 0, 0], [0.4, 0, 0], [0.2, 0.3, 0], [0, 0.3, 0]], q=10.0e3)],
+        "supports": [{"id": 1, "p": [0, 0, 0], "kind": "fixed"}],
+        "loads": [],
+        "gravity": False,
+    }
+    reaction = solve(pieces)["supports"][0]
+    assert reaction["force"][2] == pytest.approx(900.0, rel=1e-9)
+    assert abs(reaction["moment"][0]) == pytest.approx(120.0, rel=1e-9)
+    assert abs(reaction["moment"][1]) == pytest.approx(140.0, rel=1e-9)
+
+
+def test_beams_crossing_at_a_very_small_angle_are_refused():
+    pieces = {
+        "beams": [_beam(1, [-4, 0, 0], [4, 0, 0]), _beam(2, [-3.95, -2.075e-6, 0], [4.05, 1.925e-6, 0])],
+        "supports": [{"id": 1, "p": [-4, 0, 0], "kind": "fixed"}],
+        "loads": [],
+    }
+    assert solve(pieces)["status"] == "invalid"
+
+
+def test_merging_does_not_depend_on_the_order_of_the_pieces():
+    def chain(order):
+        far = {0.0: [0, 1, 0], 0.7e-6: [0, 0, 1], 1.5e-6: [0, -1, 0]}
+        beams = [_beam(k, [x, 0, 0], far[x]) for k, x in enumerate(order)]
+        return solve({"beams": beams, "supports": [{"id": 1, "p": far[order[0]], "kind": "fixed"}],
+                      "loads": [], "gravity": True})["status"]
+
+    assert chain([0.7e-6, 0.0, 1.5e-6]) == chain([0.0, 1.5e-6, 0.7e-6]) == "invalid"
+
+
+def test_more_malformed_input_is_refused():
+    beam = {"a": [0, 0, 0], "b": [1, 0, 0]}
+    fixed = [{"p": [0, 0, 0]}]
+    for pieces in (
+        {"beams": [beam], "supports": fixed, "loads": {}},
+        {"beams": {}},
+        {"beams": [beam], "supports": fixed, "loads": [{"p": [1, 0, 0], "f": [0, 0, 10**400]}]},
+        {"plates": [{"corners": [[0, 0, 0], [9000, 0, 0], [9000, 9000, 0], [0, 9000, 0]]}]},
+    ):
+        result = solve(pieces)
+        assert result["status"] == "invalid" and set(result) == {"status", "message"}
+    response = TestClient(app).post("/api/solve", content='{"beams":[{"a":[0,0,0],"b":[1,0,1e999]}]}',
+                                    headers={"Content-Type": "application/json"})
+    assert response.status_code in (200, 400, 422)
