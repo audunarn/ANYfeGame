@@ -302,3 +302,66 @@ def test_an_upload_that_never_finishes_is_refused(monkeypatch, end):
     request = Request({"type": "http", "method": "POST", "headers": []}, receive)
     pieces, refusal = asyncio.run(asyncio.wait_for(server._read_pieces(request), 5))
     assert pieces is None and refusal["status"] == "invalid"
+
+
+def test_a_solve_abandoned_while_waiting_its_turn_is_skipped(monkeypatch):
+    calls: list = []
+    monkeypatch.setattr(server, "solve", lambda *a, **k: calls.append(1) or {"status": "ok", "message": ""})
+    abandoned = threading.Event()
+    server._TURN.acquire()
+    try:
+        waiting = threading.Thread(target=server._run_solve, args=({}, lambda m: None, abandoned))
+        waiting.start()
+        waiting.join(0.2)
+        abandoned.set()
+    finally:
+        server._TURN.release()
+    waiting.join(5)
+    assert not waiting.is_alive() and calls == []
+
+
+def test_a_response_that_fails_before_its_body_still_abandons_the_solve():
+    abandoned = threading.Event()
+
+    async def body():
+        yield b"x"
+
+    async def send(message):
+        raise OSError("gone")
+
+    async def receive():
+        return {"type": "http.disconnect"}
+
+    response = server._Answer(body(), abandoned)
+    with pytest.raises(BaseException):
+        asyncio.run(response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send))
+    assert abandoned.is_set()
+
+
+def test_a_solve_that_cannot_be_started_gives_its_place_back(monkeypatch):
+    jobs = server._Jobs(limit=1)
+    monkeypatch.setattr(server, "_JOBS", jobs)
+
+    def refuse(*_args, **_kwargs):
+        raise RuntimeError("cannot start new thread")
+
+    class NoThreads:
+        run_in_executor = staticmethod(refuse)
+
+    assert jobs.take()
+    assert server._start(NoThreads(), lambda: None, jobs) is False
+    assert jobs.count == 0
+
+    async def cancelled():
+        loop = asyncio.get_running_loop()
+        unstarted = loop.create_future()
+
+        class Queued:
+            run_in_executor = staticmethod(lambda *_: unstarted)
+
+        assert jobs.take() and server._start(Queued(), lambda: None, jobs)
+        unstarted.cancel()
+        await asyncio.sleep(0)
+
+    asyncio.run(cancelled())
+    assert jobs.count == 0

@@ -111,20 +111,48 @@ class _Jobs:
 
 
 _JOBS = _Jobs(MAX_PENDING)
+_TURN = threading.Lock()  # streamed solves run one at a time, in this queue
 _BUSY = {"status": "error", "message": "The solver is busy. Change something to try again."}
 
 
 def _run_solve(pieces: Any, put: Any, abandoned: threading.Event) -> None:
     """Solve and hand the messages to ``put``; nothing to do if no one is waiting."""
-    if abandoned.is_set():
-        return
-    answer = _FAILED
+    with _TURN:
+        # Asked after waiting: the client may have left in the meantime.
+        if abandoned.is_set():
+            return
+        answer = _FAILED
+        try:
+            answer = solve(pieces, on_shape=put)
+        except Exception:
+            logging.getLogger(__name__).exception("solve failed")
+        finally:
+            put(answer)  # the stream always ends
+
+
+def _start(loop: asyncio.AbstractEventLoop, work: Any, jobs: _Jobs) -> bool:
+    """Run ``work`` in a thread. Its place is given back however it ends, or if it never starts."""
     try:
-        answer = solve(pieces, on_shape=put)
-    except Exception:
-        logging.getLogger(__name__).exception("solve failed")
-    finally:
-        put(answer)  # the stream always ends
+        future = loop.run_in_executor(None, work)
+    except RuntimeError:  # no thread to be had, or the server is shutting down
+        jobs.give_back()
+        return False
+    future.add_done_callback(lambda _: jobs.give_back())  # also when cancelled unstarted
+    return True
+
+
+class _Answer(StreamingResponse):
+    """Marks the solve as abandoned when the response ends, even before its body began."""
+
+    def __init__(self, content: Any, abandoned: threading.Event):
+        super().__init__(content, media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})
+        self.abandoned = abandoned
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.abandoned.set()
 
 
 @app.post("/api/solve_stream")
@@ -150,36 +178,26 @@ async def api_solve_stream(request: Request) -> StreamingResponse:
     jobs = _JOBS
 
     def work() -> None:
-        try:
-            _run_solve(pieces, put, abandoned)
-        finally:
-            jobs.give_back()
+        _run_solve(pieces, put, abandoned)
 
     if refusal is not None:
         queue.put_nowait(refusal)
-    elif jobs.take():
-        loop.run_in_executor(None, work)
-    else:
+    elif not (jobs.take() and _start(loop, work, jobs)):
         queue.put_nowait(_BUSY)
 
     async def lines():
-        try:
-            while True:
-                message = await queue.get()
-                final = message.get("status") != "shape"
-                try:
-                    data = _line(message)
-                except (TypeError, ValueError):
-                    data, final = _line(_FAILED), True
-                yield data
-                if final:
-                    return
-        finally:
-            abandoned.set()  # a solve not yet started is skipped
+        while True:
+            message = await queue.get()
+            final = message.get("status") != "shape"
+            try:
+                data = _line(message)
+            except (TypeError, ValueError):
+                data, final = _line(_FAILED), True
+            yield data
+            if final:
+                return
 
-    return StreamingResponse(
-        lines(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store"}
-    )
+    return _Answer(lines(), abandoned)
 
 
 @app.get("/")
