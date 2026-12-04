@@ -87,6 +87,11 @@ class StructureCache:
         ):
             self.entries.popitem(last=False)[1].close()
 
+    def discard(self, key: Hashable) -> None:
+        entry = self.entries.pop(key, None)
+        if entry is not None:
+            entry.close()
+
     def clear(self) -> None:
         while self.entries:
             self.entries.popitem()[1].close()

@@ -688,15 +688,17 @@ def solve(pieces: dict[str, Any], *, reuse: bool = True) -> dict[str, Any]:
     solver's accuracy check can differ, so a refusal from it is never final:
     nothing stays kept and the fresh solve decides.
     """
-    result = _solve(pieces, reuse)
+    used: list = []  # the cache key of the structure, once one is taken
+    result = _solve(pieces, reuse, used)
     if reuse and result["status"] == "unstable":
         with _SOLVE_LOCK:
-            _CACHE.clear()
-        result = _solve(pieces, False)
+            for key in used:
+                _CACHE.discard(key)
+        result = _solve(pieces, False, [])
     return result
 
 
-def _solve(pieces: dict[str, Any], reuse: bool) -> dict[str, Any]:
+def _solve(pieces: dict[str, Any], reuse: bool, used: list) -> dict[str, Any]:
     try:
         model, load_case, layout = build(pieces)
     except _Empty as exc:
@@ -716,6 +718,7 @@ def _solve(pieces: dict[str, Any], reuse: bool) -> dict[str, Any]:
             session = None
             if reuse:
                 key = layout["structure"]
+                used.append(key)
                 entry = _CACHE.take(key, model)
                 model, session = entry.model, entry.session
                 for beam in layout["beams"]:
