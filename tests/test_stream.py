@@ -249,3 +249,56 @@ def test_browser_stream_parser():
     script = Path(__file__).with_name("stream_test.mjs")
     done = subprocess.run(["node", "--test", str(script)], capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-2000:]
+
+
+# ---------- review findings: bounded work and uploads ----------
+
+def test_waiting_solves_are_limited_and_abandoned_ones_are_skipped(monkeypatch):
+    gate, calls = threading.Event(), []
+
+    def slow(pieces, **_kwargs):
+        calls.append(1)
+        gate.wait(10)
+        return {"status": "ok", "message": ""}
+
+    monkeypatch.setattr(server, "solve", slow)
+    jobs = server._Jobs(limit=2)
+    answers: list = []
+    assert jobs.take() and jobs.take()
+    assert not jobs.take()
+    jobs.give_back()
+    jobs.give_back()
+    abandoned = threading.Event()
+    abandoned.set()
+    server._run_solve({}, answers.append, abandoned)
+    assert calls == [] and answers == []
+    gate.set()
+    server._run_solve({}, answers.append, threading.Event())
+    assert calls == [1] and answers[-1]["status"] == "ok"
+
+
+def test_a_full_server_answers_busy_without_solving(monkeypatch):
+    monkeypatch.setattr(server, "_JOBS", server._Jobs(limit=0))
+    messages = _stream(_table())
+    assert [m["status"] for m in messages] == ["error"]
+    assert set(messages[0]) == {"status", "message"}
+
+
+@pytest.mark.parametrize("end", ["disconnect", "stall"])
+def test_an_upload_that_never_finishes_is_refused(monkeypatch, end):
+    from starlette.requests import Request
+
+    monkeypatch.setattr(server, "UPLOAD_SECONDS", 0.2)
+    sent = []
+
+    async def receive():
+        if not sent:
+            sent.append(1)
+            return {"type": "http.request", "body": b'{"beams"', "more_body": True}
+        if end == "disconnect":
+            return {"type": "http.disconnect"}
+        await asyncio.sleep(30)
+
+    request = Request({"type": "http", "method": "POST", "headers": []}, receive)
+    pieces, refusal = asyncio.run(asyncio.wait_for(server._read_pieces(request), 5))
+    assert pieces is None and refusal["status"] == "invalid"

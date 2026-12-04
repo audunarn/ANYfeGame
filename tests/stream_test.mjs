@@ -65,3 +65,17 @@ for (const [name, text, error] of [
     assert.deepEqual(Object.keys(answer), ["status", "message"]);
   });
 }
+
+test("the final line ends the reading even if the stream stays open", async () => {
+  let cancelled = false;
+  const open = new ReadableStream({
+    start(c) { c.enqueue(bytes(`${OK}\n`)); },
+    cancel() { cancelled = true; },
+  });
+  let timer;
+  const late = new Promise((resolve) => { timer = setTimeout(() => resolve("hung"), 1000); });
+  const answer = await Promise.race([readAnswer(open, () => {}), late]);
+  clearTimeout(timer);
+  assert.deepEqual(answer, JSON.parse(OK));
+  assert.equal(cancelled, true);
+});

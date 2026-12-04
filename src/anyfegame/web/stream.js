@@ -12,7 +12,7 @@ export function lineSplitter(onLine) {
   };
 }
 
-// Reads the stream to its end and returns the final answer. onShape is called for
+// Reads the stream up to the final message and returns the final answer. onShape is called for
 // each shape message that comes before it. A stream that breaks off, or holds a
 // line that cannot be read, gives an error answer: a shape alone is never final.
 export async function readAnswer(body, onShape) {
@@ -31,6 +31,10 @@ export async function readAnswer(body, onShape) {
       const { value, done } = await reader.read();
       if (done) break;
       push(decoder.decode(value, { stream: true }));
+      if (final) {
+        reader.cancel().catch(() => {});   // nothing after the final answer is wanted
+        return final;
+      }
     }
     push(`${decoder.decode()}\n`);
   } catch (error) {

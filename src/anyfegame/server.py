@@ -15,6 +15,7 @@ from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.requests import ClientDisconnect
 
 from . import __version__
 from .sections import DEFAULT_MATERIAL, DEFAULT_SECTION, MATERIALS, SECTIONS
@@ -22,6 +23,8 @@ from .solve import solve, warm_up
 
 WEB = Path(__file__).parent / "web"
 MAX_BODY = 2_000_000  # bytes
+UPLOAD_SECONDS = 10.0  # longest a request may take to arrive
+MAX_PENDING = 4  # streamed solves running or waiting at one time
 
 app = FastAPI(title="ANYfeGame", version=__version__)
 
@@ -53,10 +56,19 @@ async def _read_pieces(request: Request) -> tuple[Any, dict[str, Any] | None]:
     """The pieces of a request, or the refusal to answer with."""
     # The body is parsed here: every bad request gets a plain refusal, never an error page.
     body = bytearray()
-    async for chunk in request.stream():
-        body += chunk
-        if len(body) > MAX_BODY:
+
+    async def receive() -> bool:
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body) > MAX_BODY:
+                return False
+        return True
+
+    try:
+        if not await asyncio.wait_for(receive(), UPLOAD_SECONDS):
             return None, {"status": "invalid", "message": "The model file is too large."}
+    except (TimeoutError, asyncio.TimeoutError, ClientDisconnect):
+        return None, {"status": "invalid", "message": "The request did not arrive."}
     try:
         pieces = json.loads(bytes(body))
     except (ValueError, RecursionError):
@@ -78,6 +90,43 @@ def _line(message: dict[str, Any]) -> bytes:
     return (text + "\n").encode("utf-8")
 
 
+class _Jobs:
+    """Counts the solves that are running or waiting, up to a limit."""
+
+    def __init__(self, limit: int):
+        self.limit = limit
+        self.count = 0
+        self.lock = threading.Lock()
+
+    def take(self) -> bool:
+        with self.lock:
+            if self.count >= self.limit:
+                return False
+            self.count += 1
+            return True
+
+    def give_back(self) -> None:
+        with self.lock:
+            self.count -= 1
+
+
+_JOBS = _Jobs(MAX_PENDING)
+_BUSY = {"status": "error", "message": "The solver is busy. Change something to try again."}
+
+
+def _run_solve(pieces: Any, put: Any, abandoned: threading.Event) -> None:
+    """Solve and hand the messages to ``put``; nothing to do if no one is waiting."""
+    if abandoned.is_set():
+        return
+    answer = _FAILED
+    try:
+        answer = solve(pieces, on_shape=put)
+    except Exception:
+        logging.getLogger(__name__).exception("solve failed")
+    finally:
+        put(answer)  # the stream always ends
+
+
 @app.post("/api/solve_stream")
 async def api_solve_stream(request: Request) -> StreamingResponse:
     """One solve, answered as lines of JSON.
@@ -97,31 +146,36 @@ async def api_solve_stream(request: Request) -> StreamingResponse:
         except RuntimeError:  # the server is shutting down
             pass
 
-    def work() -> None:
-        answer = _FAILED
-        try:
-            answer = solve(pieces, on_shape=put)
-        except Exception:
-            logging.getLogger(__name__).exception("solve failed")
-        finally:
-            put(answer)  # the stream always ends
+    abandoned = threading.Event()
+    jobs = _JOBS
 
-    if refusal is None:
+    def work() -> None:
+        try:
+            _run_solve(pieces, put, abandoned)
+        finally:
+            jobs.give_back()
+
+    if refusal is not None:
+        queue.put_nowait(refusal)
+    elif jobs.take():
         loop.run_in_executor(None, work)
     else:
-        queue.put_nowait(refusal)
+        queue.put_nowait(_BUSY)
 
     async def lines():
-        while True:
-            message = await queue.get()
-            final = message.get("status") != "shape"
-            try:
-                data = _line(message)
-            except (TypeError, ValueError):
-                data, final = _line(_FAILED), True
-            yield data
-            if final:
-                return
+        try:
+            while True:
+                message = await queue.get()
+                final = message.get("status") != "shape"
+                try:
+                    data = _line(message)
+                except (TypeError, ValueError):
+                    data, final = _line(_FAILED), True
+                yield data
+                if final:
+                    return
+        finally:
+            abandoned.set()  # a solve not yet started is skipped
 
     return StreamingResponse(
         lines(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store"}
