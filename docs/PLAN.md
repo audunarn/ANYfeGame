@@ -58,3 +58,12 @@ after with the same script, results bit-identical to the current route.
    element-average curvature misses the end peak.
 2. Torsion stress default uses 2A instead of J/r without `torsion_modulus`.
 3. compute_reactions: about 1 s for 144 qualified E4-PL shells with gravity.
+
+## G5 slice 1 (2026-12-04)
+Done: solved structures are kept on the server, so a change of loads only is
+faster (6x6 plate about 440 -> 190 ms; see docs/PERF.md). Budget not yet met;
+structure edits are no faster. A refusal from the kept route is re-solved from
+scratch. Open lows from review: a refusal can discard an entry another request
+has just stored (costs one rebuild); structures with a loose part are built
+twice before being refused. Next candidates: two-stage answer (shape first),
+coarse solve while dragging, then solver-side shell speed.

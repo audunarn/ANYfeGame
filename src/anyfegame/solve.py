@@ -55,6 +55,7 @@ from typing import Any
 
 import numpy as np
 
+from .cache import StructureCache
 from .sections import DEFAULT_MATERIAL, DEFAULT_SECTION, MATERIALS, SECTIONS
 
 LATTICE = 0.25  # m, every coordinate is a multiple of this
@@ -72,6 +73,7 @@ THICKNESS_RANGE = (0.002, 1.0)  # m
 GRAVITY = 9.81
 
 _SOLVE_LOCK = threading.Lock()
+_CACHE = StructureCache()  # only touched while holding _SOLVE_LOCK
 
 
 class PieceError(ValueError):
@@ -563,11 +565,13 @@ def build(pieces: dict[str, Any]):
                 raise PieceError("A beam meets a plate between the plate's grid points.")
         chain = [node(p) for p in points]
         elements = []
+        element_ids = []
         for n1, n2 in zip(chain[:-1], chain[1:]):
             eid = next_element()
             element = BeamElement(eid, [n1, n2], beam_materials[index], section)
             model.add_element(eid, element)
             elements.append(element)
+            element_ids.append(eid)
         mass += section["area"] * lengths[index] * MATERIALS[beam_materials[index]]["density"]
         layout_beams.append(
             {
@@ -576,11 +580,13 @@ def build(pieces: dict[str, Any]):
                 "material": beam_materials[index],
                 "nodes": chain,
                 "elements": elements,
+                "element_ids": element_ids,
                 "frame": beam_frame(coords[chain[0] - 1], coords[chain[-1] - 1]),
             }
         )
 
     layout_supports = []
+    support_kinds = []
     seen_supports: set[int] = set()
     for index, (s, p) in enumerate(zip(supports, support_points)):
         found = node_ids.get(p)
@@ -597,6 +603,7 @@ def build(pieces: dict[str, Any]):
                 BoundaryCondition(name, [found], {"ux": 0.0, "uy": 0.0, "uz": 0.0})
             )
         layout_supports.append({"id": _identifier(s), "node": found})
+        support_kinds.append((found, s.get("kind", "fixed")))
 
     for p, f in zip(load_points, load_forces):
         found = node_ids.get(p)
@@ -618,7 +625,28 @@ def build(pieces: dict[str, Any]):
     if parts > MAX_PARTS:
         raise PieceError("Too many separate parts.")
 
+    # Everything the solver model is made of (loads and gravity are not part of it).
+    structure = (
+        tuple(node_ids),  # lattice points in node-number order
+        tuple(
+            (tuple(p.nodes), tuple(map(tuple, map(p.quad, range(p.nx * p.ny)))),
+             p.material, p.thickness)
+            for p in plates
+        ),
+        tuple(
+            (tuple(b["nodes"]), b["material"], tuple(sorted(SECTIONS[b["section"]]["props"].items())))
+            for b in layout_beams
+        ),
+        tuple(
+            (name, MATERIALS[name]["E"], MATERIALS[name]["nu"], MATERIALS[name]["density"])
+            for name in sorted(set(beam_materials) | {plate.material for plate in plates})
+        ),
+        tuple(support_kinds),
+    )
+
     layout = {
+        "structure": structure,
+        "nodal": nodal,
         "loose": loose,
         "beams": layout_beams,
         "plates": plates,
@@ -636,8 +664,41 @@ def _refusal(status: str, message: str) -> dict[str, Any]:
     return {"status": status, "message": message}
 
 
-def solve(pieces: dict[str, Any]) -> dict[str, Any]:
-    """Solve the pieces. Never returns numbers for a failed or unstable solve."""
+def _loads_with_weight(weight: np.ndarray, model: Any, nodal: dict[int, np.ndarray]):
+    """The same loads as the load case, with own weight as ready-made nodal loads."""
+    from anyfesolver import LoadCase
+
+    dofs = model.mesh.dof_manager
+    case = LoadCase("game")
+    for node_id in range(1, len(model.mesh.nodes) + 1):
+        force = np.array(weight[dofs.get_node_dofs(node_id)], dtype=float)
+        if node_id in nodal:
+            force[:3] += nodal[node_id]
+        if np.any(force):
+            case.add_nodal_load(node_id, force.tolist())
+    return case
+
+
+def solve(pieces: dict[str, Any], *, reuse: bool = True) -> dict[str, Any]:
+    """Solve the pieces. Never returns numbers for a failed or unstable solve.
+
+    With ``reuse`` the solver model of an unchanged structure is kept from the
+    previous call; without it everything is built and solved afresh. The kept
+    route assembles the same loads in another order, which at the edge of the
+    solver's accuracy check can differ, so a refusal from it is never final:
+    nothing stays kept and the fresh solve decides.
+    """
+    used: list = []  # the cache key of the structure, once one is taken
+    result = _solve(pieces, reuse, used)
+    if reuse and result["status"] == "unstable":
+        with _SOLVE_LOCK:
+            for key in used:
+                _CACHE.discard(key)
+        result = _solve(pieces, False, [])
+    return result
+
+
+def _solve(pieces: dict[str, Any], reuse: bool, used: list) -> dict[str, Any]:
     try:
         model, load_case, layout = build(pieces)
     except _Empty as exc:
@@ -651,8 +712,30 @@ def solve(pieces: dict[str, Any]) -> dict[str, Any]:
     from anyfesolver.assembly import compute_stresses
 
     with _SOLVE_LOCK:
+        entry = None
+        kept = False
         try:
-            u, info = solve_linear(model, load_case)
+            session = None
+            if reuse:
+                key = layout["structure"]
+                used.append(key)
+                entry = _CACHE.take(key, model)
+                model, session = entry.model, entry.session
+                for beam in layout["beams"]:
+                    beam["elements"] = [model.mesh.elements[eid] for eid in beam["element_ids"]]
+                weight = (
+                    entry.weight((0.0, 0.0, -GRAVITY)) if layout["gravity"]
+                    else np.zeros(entry.dofs)
+                )
+                load_case = _loads_with_weight(weight, model, layout["nodal"])
+            if session is not None:
+                # The session would otherwise scale an earlier load vector with
+                # the same pattern, which differs in the last bit from
+                # assembling it: a repeated request would not repeat its answer.
+                # A new mass revision drops only the kept load vectors (and
+                # mass matrices, unused here), not stiffness or factorisation.
+                model.bump_revision("mass")
+            u, info = solve_linear(model, load_case, session=session)
             convergence = info.get("convergence_info") or {}
             nullspace = info.get("nullspace_info") or {}
             if convergence.get("status") != "converged":
@@ -667,11 +750,21 @@ def solve(pieces: dict[str, Any]) -> dict[str, Any]:
                 return _refusal("unstable", "Unstable: non-finite displacements.")
             shell_ids = [eid for plate in layout["plates"] for eid in plate.elements]
             stresses = compute_stresses(model, u, element_ids=shell_ids) if shell_ids else {}
-            reactions = _reactions(model, u, load_case, info, layout)
+            reactions = _reactions(
+                model, u, load_case, info, layout, entry.stiffness() if entry else None
+            )
             beam_values = [_beam_stresses(model, u, beam, layout) for beam in layout["beams"]]
             plate_values = [_plate_stresses(plate, stresses) for plate in layout["plates"]]
+            if entry is not None:
+                # Only a structure that solved cleanly is kept; a refusal or an
+                # exception above drops it.
+                kept = True
+                _CACHE.keep(key, entry)
         except Exception as exc:  # solver refusal: report, never guess
             return _refusal("unstable", f"Solver refused: {exc}")
+        finally:
+            if entry is not None and not kept:
+                entry.close()
 
     dofs = model.mesh.dof_manager
     coords = layout["coords"]
@@ -747,7 +840,9 @@ def solve(pieces: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _reactions(model: Any, u: np.ndarray, load_case: Any, info: dict, layout: dict) -> dict[int, np.ndarray]:
+def _reactions(
+    model: Any, u: np.ndarray, load_case: Any, info: dict, layout: dict, stiffness: Any = None
+) -> dict[int, np.ndarray]:
     """Support reactions K u - F at the supported nodes.
 
     Uses the load vector the solve assembled. If the solver does not hand it
@@ -758,7 +853,8 @@ def _reactions(model: Any, u: np.ndarray, load_case: Any, info: dict, layout: di
     load = info.get("_assembled_load_vector")
     if not isinstance(load, np.ndarray) or load.shape != u.shape:
         return compute_reactions(model, u, load_case)
-    stiffness = assemble_system(model)[0]
+    if stiffness is None:
+        stiffness = assemble_system(model)[0]
     residual = stiffness @ u - load
     dofs = model.mesh.dof_manager
     return {s["node"]: residual[dofs.get_node_dofs(s["node"])] for s in layout["supports"]}
