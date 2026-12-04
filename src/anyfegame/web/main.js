@@ -58,27 +58,44 @@ function storeKey(m = mode) { return m === "sandbox" ? STORE : `${STORE}:${m}`; 
 function save() { localStorage.setItem(storeKey(), JSON.stringify(pieces)); }
 
 const isTriple = (v) => Array.isArray(v) && v.length === 3 && v.every((c) => typeof c === "number" && Number.isFinite(c));
+// The grid rules of the server: points every 0.25 m, plate corners every 0.5 m.
+const onGrid = (v, step) => Math.abs(v[0]) <= 100 && Math.abs(v[1]) <= 100 && Math.abs(v[2]) <= 100
+  && v.every((c) => Number.isInteger(c / step));
+function plateAllowed(corners) {
+  if (!corners.every((c) => onGrid(c, PITCH))) return false;
+  const lengths = [0, 1, 2, 3].map((k) => {
+    const d = corners[(k + 1) % 4].map((c, i) => c - corners[k][i]);
+    return d.filter((x) => x !== 0).length === 1 ? Math.abs(d[0] + d[1] + d[2]) : 0;
+  });
+  return lengths.every((x) => x >= 2 * PITCH) && new Set(corners.map(String)).size === 4;
+}
 function validPieces(p) {
   if (!p || typeof p !== "object") return false;
   if (p.plates === undefined) p.plates = [];
   for (const name of ["beams", "plates", "supports", "loads"]) {
-    if (!Array.isArray(p[name]) || !p[name].every((x) => x && typeof x === "object")) return false;
+    if (!Array.isArray(p[name]) || p[name].length > 2000 || !p[name].every((x) => x && typeof x === "object")) return false;
   }
-  // Same limits as the server, so a huge model is never meshed or drawn here either.
-  const inArea = (c) => c.every((x) => Math.abs(x) <= 1e4);
-  let elements = 0;
-  const small = (q) => {
-    if (!q.corners.every(inArea)) return false;
-    const c = q.corners.map(v3);
-    elements += count(Math.max(c[0].distanceTo(c[1]), c[3].distanceTo(c[2])))
-      * count(Math.max(c[1].distanceTo(c[2]), c[0].distanceTo(c[3])));
-    return elements <= 20000;
+  const point = (v) => isTriple(v) && onGrid(v, 0.25);
+  if (!(p.beams.every((b) => point(b.a) && point(b.b))
+    && p.plates.every((q) => Array.isArray(q.corners) && q.corners.length === 4
+      && q.corners.every(isTriple) && plateAllowed(q.corners))
+    && p.supports.every((s) => point(s.p))
+    && p.loads.every((l) => point(l.p) && isTriple(l.f)))) return false;
+  const elements = p.plates.reduce((sum, q) => sum + plateGrid(q.corners, true).count, 0);
+  return elements <= 20000;
+}
+// Keep only the known fields, so nothing odd in a file is carried along.
+function cleanPieces(p) {
+  const pick = (item, names) => Object.fromEntries(names
+    .filter((n) => ["number", "string", "boolean"].includes(typeof item[n]) || Array.isArray(item[n]))
+    .map((n) => [n, item[n]]));
+  return {
+    beams: p.beams.map((b) => pick(b, ["id", "a", "b", "section", "material"])),
+    plates: p.plates.map((q) => pick(q, ["id", "corners", "thickness", "material", "q"])),
+    supports: p.supports.map((s) => pick(s, ["id", "p", "kind"])),
+    loads: p.loads.map((l) => pick(l, ["id", "p", "f", "locked"])),
+    gravity: p.gravity !== false,
   };
-  if (["beams", "plates", "supports", "loads"].some((name) => p[name].length > 2000)) return false;
-  return p.beams.every((b) => isTriple(b.a) && isTriple(b.b))
-    && p.plates.every((q) => Array.isArray(q.corners) && q.corners.length === 4 && q.corners.every(isTriple) && small(q))
-    && p.supports.every((s) => isTriple(s.p))
-    && p.loads.every((l) => isTriple(l.p) && isTriple(l.f));
 }
 function renumber() {
   const ids = [...pieces.beams, ...pieces.plates, ...pieces.supports, ...pieces.loads]
@@ -99,7 +116,7 @@ function load() {
       stored = JSON.parse(localStorage.getItem(OLD_STORE));
       for (const b of (stored && stored.beams) || []) b.section = OLD_SECTIONS[b.section] || b.section;
     }
-    if (validPieces(stored)) pieces = stored;
+    if (validPieces(stored)) pieces = cleanPieces(stored);
   } catch { /* start fresh */ }
   if (mode !== "sandbox") pieces.gravity = true;
   renumber();
@@ -193,11 +210,11 @@ function sectionOf(name) {
 }
 
 // ---------- plates (geometry shared with the server rules) ----------
-const count = (length) => Math.max(2, Math.ceil((length - 1e-5) / PITCH));
-function plateGrid(corners) {
+function plateGrid(corners, sizeOnly = false) {
   const c = corners.map(v3);
-  const nx = count(Math.max(c[0].distanceTo(c[1]), c[3].distanceTo(c[2])));
-  const ny = count(Math.max(c[1].distanceTo(c[2]), c[0].distanceTo(c[3])));
+  const nx = Math.round(c[0].distanceTo(c[1]) / PITCH);
+  const ny = Math.round(c[0].distanceTo(c[3]) / PITCH);
+  if (sizeOnly) return { count: nx * ny };
   const points = [];
   for (let j = 0; j <= ny; j++) {
     for (let i = 0; i <= nx; i++) {
@@ -660,6 +677,12 @@ function endDrag() {
   drag = null;
   if (!finished.moved) return;
   const challenge = CHALLENGES[mode];
+  if (!validPieces(JSON.parse(JSON.stringify(pieces)))) {
+    pieces = JSON.parse(finished.before);
+    toast("Everything must stay on the grid; plates must stay rectangles of at least 1 m.");
+    changed();
+    return;
+  }
   const loose = [...pieces.supports, ...pieces.loads].some((x) => !x.locked && !onStructure(v3(x.p)));
   const stacked = pieces.supports.some((s, i) => pieces.supports.some((o, j) => j < i && samePoint(o.p, v3(s.p))));
   const banned = challenge && pieces.supports.some((s) => !challenge.supportOk(s.p));
@@ -686,7 +709,7 @@ function importText(text) {
   }
   if (mode !== "sandbox") setMode("sandbox");
   snapshot();
-  pieces = doc.pieces;
+  pieces = cleanPieces(doc.pieces);
   for (const l of pieces.loads) delete l.locked;
   renumber();
   chainStart = null;
@@ -721,6 +744,7 @@ function act() {
     if (!chainStart) { chainStart = p; return; }
     const corners = rectangle(chainStart, p);
     if (!corners) return toast("Pick the opposite corner: on the same level for a floor, or straight above a grid line for a wall.");
+    if (!plateAllowed(corners.map(arr))) return toast("A plate needs corners on the 0.5 m grid and sides of at least 1 m.");
     const same = (q) => q.corners.every((c) => corners.some((k) => samePoint(c, k)));
     if (pieces.plates.some(same)) return toast("There is already a plate there.");
     snapshot();

@@ -110,10 +110,10 @@ def test_unsupported_second_part_is_refused():
 def test_beam_touching_a_span_is_connected():
     # A post under mid-span carries load only if the T-junction is joined.
     pieces = {
-        "beams": [_beam(1, [0, 0, 3], [3, 0, 3]), _beam(2, [1.3, 0, 0], [1.3, 0, 3])],
+        "beams": [_beam(1, [0, 0, 3], [3, 0, 3]), _beam(2, [1.25, 0, 0], [1.25, 0, 3])],
         "supports": [
             {"id": 1, "p": [0, 0, 3], "kind": "fixed"},
-            {"id": 2, "p": [1.3, 0, 0], "kind": "fixed"},
+            {"id": 2, "p": [1.25, 0, 0], "kind": "fixed"},
         ],
         "loads": [{"id": 1, "p": [3, 0, 3], "f": [0, 0, -10.0e3]}],
         "gravity": False,
@@ -233,14 +233,14 @@ def test_save_file_round_trip_gives_identical_results():
     pieces = {
         "beams": [
             _beam(1, [0, 0, 0], [0, 0, 3], "chs219.1x8"),
-            _beam(2, [0, 0, 3], [4.25, 1.1, 3.7], "shs150x6.3", "aluminium"),
-            _beam(3, [4.25, 1.1, 3.7], [4, 0, 0]),
+            _beam(2, [0, 0, 3], [4.5, 1.5, 3.75], "shs150x6.3", "aluminium"),
+            _beam(3, [4.5, 1.5, 3.75], [4, 0, 0]),
         ],
         "supports": [
             {"id": 4, "p": [0, 0, 0], "kind": "fixed"},
             {"id": 5, "p": [4, 0, 0], "kind": "pinned"},
         ],
-        "loads": [{"id": 6, "p": [1.4166666666666667, 0.3666666666666667, 3.2333333333333334], "f": [1234.5, -0.1, -9876.5]}],
+        "loads": [{"id": 6, "p": [1.5, 0.5, 3.25], "f": [1234.5, -0.1, -9876.5]}],
         "gravity": True,
     }
     document = json.dumps({"format": "anyfegame", "version": 1, "pieces": pieces}, indent=1)
@@ -350,12 +350,12 @@ def test_unsupported_plate_is_unstable():
 
 def test_crossing_beams_are_joined():
     pieces = {
-        "beams": [_beam(1, [0, 0, 1], [3, 0, 1]), _beam(2, [1.3, -1, 1], [1.3, 1, 1])],
+        "beams": [_beam(1, [0, 0, 1], [3, 0, 1]), _beam(2, [1.25, -1, 1], [1.25, 1, 1])],
         "supports": [
             {"id": 1, "p": [0, 0, 1], "kind": "fixed"},
             {"id": 2, "p": [3, 0, 1], "kind": "fixed"},
         ],
-        "loads": [{"id": 1, "p": [1.3, 1, 1], "f": [0, 0, -5.0e3]}],
+        "loads": [{"id": 1, "p": [1.25, 1, 1], "f": [0, 0, -5.0e3]}],
         "gravity": False,
     }
     result = solve(pieces)
@@ -456,77 +456,6 @@ def test_gravity_bound_covers_midspan_moment():
     assert hogging <= result["max_utilisation"] * STEEL["fy"] <= 1.05 * hogging
 
 
-def test_points_further_apart_than_the_tolerance_are_not_merged():
-    pieces = {
-        "beams": [
-            _beam(1, [-1, 0, 0], [0.49e-6, 0.49e-6, 0]),
-            _beam(2, [-0.49e-6, -0.49e-6, 0], [1, 0.3, 0]),
-        ],
-        "supports": [{"id": 1, "p": [-1, 0, 0], "kind": "fixed"}],
-        "loads": [{"id": 1, "p": [1, 0.3, 0], "f": [0, 0, -1.0e3]}],
-        "gravity": False,
-    }
-    assert solve(pieces)["status"] in ("unstable", "invalid")
-
-
-def test_points_within_the_tolerance_are_merged():
-    pieces = {
-        "beams": [
-            _beam(1, [-1, 0, 0], [0.55e-6, 0, 0]),
-            _beam(2, [-0.35e-6, 0, 0], [0, 1, 0]),
-        ],
-        "supports": [{"id": 1, "p": [-1, 0, 0], "kind": "fixed"}],
-        "loads": [{"id": 1, "p": [0, 1, 0], "f": [0, 0, -1.0e3]}],
-        "gravity": False,
-    }
-    result = solve(pieces)
-    assert result["status"] == "ok"
-    assert result["supports"][0]["force"][2] == pytest.approx(1.0e3, rel=1e-9)
-
-
-def test_crossing_is_joined_wherever_it_falls():
-    def cross(y0, y1):
-        return solve({
-            "beams": [_beam(1, [-1, 0, 0], [1, 0, 0]), _beam(2, [0, y0, 0], [0, y1, 0])],
-            "supports": [
-                {"id": 1, "p": [-1, 0, 0], "kind": "fixed"},
-                {"id": 2, "p": [1, 0, 0], "kind": "fixed"},
-            ],
-            "loads": [{"id": 1, "p": [0, y1, 0], "f": [0, 0, -1.0e3]}],
-            "gravity": False,
-        })
-
-    for y0, y1 in ((-1, 1), (-0.75, 1.25)):
-        result = cross(y0, y1)
-        assert result["status"] == "ok"
-        assert sum(s["force"][2] for s in result["supports"]) == pytest.approx(1.0e3, rel=1e-9)
-
-
-def test_attachment_next_to_a_subdivision_point_is_kept():
-    base = {
-        "beams": [_beam(1, [0, 0, 0], [2, 0, 0])],
-        "supports": [{"id": 1, "p": [0, 0, 0], "kind": "fixed"}],
-        "gravity": False,
-    }
-    result = solve({**base, "loads": [{"id": 1, "p": [1.000002, 0, 0], "f": [0, 0, -1.0e3]}]})
-    assert result["status"] == "ok"
-    assert result["supports"][0]["moment"][1] == pytest.approx(-1.0e3 * 1.000002, rel=1e-9)
-    branch = solve({
-        **base,
-        "beams": base["beams"] + [_beam(2, [1.000002, 0, 0], [1.000002, 1, 0])],
-        "loads": [{"id": 1, "p": [1.000002, 1, 0], "f": [0, 0, -1.0e3]}],
-    })
-    assert branch["status"] == "ok"
-    too_close = solve({
-        **base,
-        "loads": [
-            {"id": 1, "p": [1.0, 0, 0], "f": [0, 0, -1.0e3]},
-            {"id": 2, "p": [1.0002, 0, 0], "f": [0, 0, -1.0e3]},
-        ],
-    })
-    assert too_close["status"] == "invalid"
-
-
 def test_beams_on_top_of_each_other_are_refused():
     def two(second):
         return solve({
@@ -621,42 +550,6 @@ def test_chs_shear_uses_the_inner_wall_peak():
     assert 1.03 * mean < peak < 1.05 * mean
 
 
-def test_plate_root_stress_is_not_hidden_by_sampling():
-    pieces = {
-        "plates": [_plate(1, [[0, 0, 0], [0.4, 0, 0], [0.4, 0.4, 0], [0, 0.4, 0]], 0.02)],
-        "supports": [{"id": k, "p": [0, 0.2 * k, 0], "kind": "fixed"} for k in range(3)],
-        "loads": [{"id": 9, "p": [0.4, 0, 0], "f": [0, 0, -15.0e3]},
-                  {"id": 10, "p": [0.4, 0.4, 0], "f": [0, 0, -15.0e3]}],
-        "gravity": False,
-    }
-    result = solve(pieces)
-    assert result["status"] == "ok"
-    assert result["plates"][0]["nx"] == 2
-    assert result["max_utilisation"] > 1.09
-
-
-def test_contact_with_a_plate_between_its_grid_points_is_refused():
-    strip = _plate(1, [[0.15, 0, 0], [0.25, 0, 0], [0.25, 0.4, 0], [0.15, 0.4, 0]])
-    base = {"supports": [{"id": 1, "p": [0.15, 0, 0], "kind": "fixed"}], "loads": []}
-    # y = 0.13 is between the strip's grid rows (0, 0.2, 0.4).
-    crossing = solve({**base, "plates": [strip], "beams": [_beam(2, [0.10, 0.13, 0], [0.50, 0.13, 0])]})
-    # Along the middle grid row the two share three nodes and carry load together.
-    along = solve({
-        **base,
-        "plates": [strip],
-        "beams": [_beam(2, [0.10, 0.20, 0], [0.50, 0.20, 0])],
-        "loads": [{"id": 5, "p": [0.50, 0.20, 0], "f": [0, 0, -1.0e3]}],
-    })
-    assert along["status"] == "ok"
-    assert along["supports"][0]["force"][2] == pytest.approx(
-        1.0e3 + along["mass"] * 9.81, rel=1e-9
-    )
-    wall = _plate(3, [[0, 0.20, 0], [0.40, 0.20, 0], [0.40, 0.20, 0.4], [0, 0.20, 0.4]])
-    tee = solve({**base, "plates": [strip, wall]})
-    assert crossing["status"] == "invalid" and set(crossing) == {"status", "message"}
-    assert tee["status"] == "invalid"
-
-
 def test_plates_on_top_of_each_other_are_refused():
     def two(second):
         first = _plate(1, [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]])
@@ -665,7 +558,7 @@ def test_plates_on_top_of_each_other_are_refused():
 
     assert two(_plate(2, [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]])) == "invalid"
     assert two(_plate(2, [[0.5, 0.5, 0], [1.5, 0.5, 0], [1.5, 1.5, 0], [0.5, 1.5, 0]])) == "invalid"
-    assert two(_plate(2, [[-0.25, 0.4, 0], [1.25, 0.4, 0], [1.25, 0.6, 0], [-0.25, 0.6, 0]])) == "invalid"
+    assert two(_plate(2, [[-0.5, 0, 0], [1.5, 0, 0], [1.5, 1, 0], [-0.5, 1, 0]])) == "invalid"
     assert two(_plate(2, [[1, 0, 0], [2, 0, 0], [2, 1, 0], [1, 1, 0]])) == "ok"        # side by side
     assert two(_plate(2, [[1, 0, 0], [1, 1, 0], [1, 1, 1], [1, 0, 1]])) == "ok"        # wall on the edge
 
@@ -678,38 +571,6 @@ def test_vertical_beam_carries_its_own_weight():
         "gravity": True,
     })
     assert result["max_utilisation"] >= STEEL["density"] * 9.81 * 1.0 / STEEL["fy"]
-
-
-def test_plate_load_on_a_trapezoid_keeps_its_resultant():
-    pieces = {
-        "plates": [_plate(1, [[0, 0, 0], [0.4, 0, 0], [0.2, 0.3, 0], [0, 0.3, 0]], q=10.0e3)],
-        "supports": [{"id": 1, "p": [0, 0, 0], "kind": "fixed"}],
-        "loads": [],
-        "gravity": False,
-    }
-    reaction = solve(pieces)["supports"][0]
-    assert reaction["force"][2] == pytest.approx(900.0, rel=1e-9)
-    assert abs(reaction["moment"][0]) == pytest.approx(120.0, rel=1e-9)
-    assert abs(reaction["moment"][1]) == pytest.approx(140.0, rel=1e-9)
-
-
-def test_beams_crossing_at_a_very_small_angle_are_refused():
-    pieces = {
-        "beams": [_beam(1, [-4, 0, 0], [4, 0, 0]), _beam(2, [-3.95, -2.075e-6, 0], [4.05, 1.925e-6, 0])],
-        "supports": [{"id": 1, "p": [-4, 0, 0], "kind": "fixed"}],
-        "loads": [],
-    }
-    assert solve(pieces)["status"] == "invalid"
-
-
-def test_merging_does_not_depend_on_the_order_of_the_pieces():
-    def chain(order):
-        far = {0.0: [0, 1, 0], 0.7e-6: [0, 0, 1], 1.5e-6: [0, -1, 0]}
-        beams = [_beam(k, [x, 0, 0], far[x]) for k, x in enumerate(order)]
-        return solve({"beams": beams, "supports": [{"id": 1, "p": far[order[0]], "kind": "fixed"}],
-                      "loads": [], "gravity": True})["status"]
-
-    assert chain([0.7e-6, 0.0, 1.5e-6]) == chain([0.0, 1.5e-6, 0.7e-6]) == "invalid"
 
 
 def test_more_malformed_input_is_refused():
@@ -741,45 +602,6 @@ def test_beam_along_a_floor_grid_line_is_accepted(y):
     assert solve(pieces)["status"] == "ok"
 
 
-def test_beam_along_a_rotated_floor_edge_is_accepted():
-    c, s = np.cos(0.5), np.sin(0.5)
-
-    def at(x, y):
-        return [float(c * x - s * y), float(s * x + c * y), 1.0]
-
-    pieces = {
-        "plates": [_plate(1, [at(0, 0), at(2, 0), at(2, 2), at(0, 2)])],
-        "beams": [_beam(2, at(-1, 0), at(3, 0))],
-        "supports": [{"id": 3, "p": at(-1, 0), "kind": "fixed"}],
-        "loads": [],
-    }
-    assert solve(pieces)["status"] == "ok"
-
-
-@pytest.mark.parametrize("gap", [2.0e-6, 5.0e-6, 9.0e-6])
-def test_near_misses_are_refused_for_every_kind_of_contact(gap):
-    plate = _plate(9, [[0, 0, 0], [2, 0, 0], [2, 2, 0], [0, 2, 0]])
-    base = _beam(1, [0, 0, 1], [3.1, 0, 1])
-    cases = {
-        "crossing": [base, _beam(2, [1, -1, 1 + gap], [1, 2, 1 + gap])],
-        "tee": [base, _beam(2, [1.3, 0, 1 + gap], [1.3, 2, 2])],
-        "parallel": [base, _beam(2, [0.5, 0, 1 + gap], [2.5, 0, 1 + gap])],
-    }
-    for name, beams in cases.items():
-        result = solve({"beams": beams, "supports": [{"p": [0, 0, 1]}], "loads": []})
-        assert result["status"] == "invalid", name
-    over_plate = {
-        "end on plate": [_beam(2, [0.7, 0.7, gap], [0.7, 0.7, 1])],
-        "flat over plate": [_beam(2, [-1, 0.7, gap], [3, 0.7, gap])],
-    }
-    for name, beams in over_plate.items():
-        result = solve({"plates": [plate], "beams": beams, "supports": [{"p": [0, 0, 0]}], "loads": []})
-        assert result["status"] == "invalid", name
-    wall = _plate(10, [[0, 0.7, gap], [2, 0.7, gap], [2, 0.7, 1], [0, 0.7, 1]])
-    result = solve({"plates": [plate, wall], "supports": [{"p": [0, 0, 0]}], "loads": []})
-    assert result["status"] == "invalid"
-
-
 def test_oversized_models_are_refused_before_meshing():
     import tracemalloc
 
@@ -805,3 +627,116 @@ def test_unreadable_bodies_and_odd_ids_never_give_500():
     response = client.post("/api/solve", content=odd, headers=headers)
     assert response.status_code == 200 and response.json()["status"] == "ok"
     assert response.json()["beams"][0]["id"] is None
+
+
+# ---------- grid rules (owner decision 2026-12-04) ----------
+
+def _floor(a=2.0, z=0.0, i=9, **kw):
+    return _plate(i, [[0, 0, z], [a, 0, z], [a, a, z], [0, a, z]], **kw)
+
+
+def test_plate_root_stress_is_not_hidden_by_sampling():
+    pieces = {
+        "plates": [_floor(1.0)],
+        "supports": [{"id": k, "p": [0, 0.5 * k, 0], "kind": "fixed"} for k in range(3)],
+        "loads": [{"id": 9, "p": [1, 0, 0], "f": [0, 0, -15.0e3]},
+                  {"id": 10, "p": [1, 1, 0], "f": [0, 0, -15.0e3]}],
+        "gravity": False,
+    }
+    result = solve(pieces)
+    root = 6 * 30.0e3 * 1.0 / (1.0 * 0.02**2)  # mean bending stress at the root
+    # With the transverse stress held at the clamp, von Mises is this share of it.
+    von_mises = root * (1 - NU + NU**2) ** 0.5
+    assert result["max_utilisation"] * STEEL["fy"] > 0.99 * von_mises
+
+
+@pytest.mark.parametrize("pieces", [
+    {"beams": [_beam(1, [0, 0, 0], [1.3, 0, 0])]},
+    {"beams": [_beam(1, [0, 0, 0], [1.000002, 0, 0])]},
+    {"beams": [_beam(1, [0, 0, 0], [1, 0, 5e-6])]},
+    {"beams": [_beam(1, [0, 0, 0], [101, 0, 0])]},
+    {"beams": [_beam(1, [0, 0, 0], [1, 0, 0])], "supports": [{"p": [0.1, 0, 0]}]},
+    {"plates": [_plate(1, [[0, 0, 0], [1.25, 0, 0], [1.25, 1, 0], [0, 1, 0]])]},
+    {"plates": [_plate(1, [[0, 0, 0], [0.5, 0, 0], [0.5, 1, 0], [0, 1, 0]])]},
+    {"plates": [_plate(1, [[0, 0, 0], [2, 0, 0], [1, 1, 0], [0, 1, 0]])]},
+    {"plates": [_plate(1, [[0, 0, 0], [1, 1, 0], [0, 2, 0], [-1, 1, 0]])]},
+])
+def test_off_grid_pieces_are_refused(pieces):
+    result = solve(pieces)
+    assert result["status"] == "invalid" and set(result) == {"status", "message"}
+
+
+def test_diagonal_beam_across_a_floor_is_joined_at_its_grid_points():
+    pieces = {
+        "plates": [_floor()],
+        "beams": [_beam(2, [0, 0, 0], [2, 2, 0])],
+        "supports": [{"id": 3, "p": [x, y, 0], "kind": "fixed"} for x, y in ((0, 0), (2, 0), (0, 2))],
+        "loads": [{"id": 4, "p": [2, 2, 0], "f": [0, 0, -5.0e3]}],
+        "gravity": False,
+    }
+    result = solve(pieces)
+    assert result["status"] == "ok"
+    beam, plate = result["beams"][0], result["plates"][0]
+    assert len(beam["points"]) == 5
+    for point, disp in zip(beam["points"], beam["disp"]):
+        assert point in plate["points"]
+        assert disp == plate["disp"][plate["points"].index(point)]
+    assert sum(s["force"][2] for s in result["supports"]) == pytest.approx(5.0e3, rel=1e-9)
+
+
+@pytest.mark.parametrize("a,b", [
+    ([0, 0, 0], [2, 1, 0]),          # crosses grid lines between grid points
+    ([0.25, 0.5, 0], [0.25, 0.5, 1]),  # ends on the plate between grid points
+    ([-1, 0.25, 0], [3, 0.25, 0]),   # runs between two grid rows
+    ([0.75, 0.75, -1], [0.75, 0.75, 1]),  # pierces a cell
+])
+def test_beam_meeting_a_plate_between_grid_points_is_refused(a, b):
+    result = solve({"plates": [_floor()], "beams": [_beam(2, a, b)], "supports": [{"p": [0, 0, 0]}]})
+    assert result["status"] == "invalid" and set(result) == {"status", "message"}
+
+
+def test_crossing_between_lattice_points_is_joined_exactly():
+    pieces = {
+        "beams": [_beam(1, [0, 0, 1], [0.75, 0.25, 1]), _beam(2, [0, 0.25, 1], [0.75, 0, 1])],
+        "supports": [{"p": [0, 0, 1]}],
+        "loads": [{"p": [0.75, 0, 1], "f": [0, 0, -100.0]}],
+        "gravity": False,
+    }
+    result = solve(pieces)
+    assert result["status"] == "ok"
+    assert result["supports"][0]["force"][2] == pytest.approx(100.0, rel=1e-9)
+
+
+def test_pieces_that_share_no_point_are_not_joined():
+    # One lattice step apart: clearly separate, and the loose one is refused as unsupported.
+    pieces = {
+        "beams": [_beam(1, [0, 0, 1], [2, 0, 1]), _beam(2, [1, -1, 1.25], [1, 1, 1.25])],
+        "supports": [{"p": [0, 0, 1]}],
+    }
+    assert solve(pieces)["status"] == "unstable"
+
+
+def test_crossing_plates_share_their_line_of_nodes():
+    wall = _plate(10, [[1, 0, -1], [1, 2, -1], [1, 2, 1], [1, 0, 1]])
+    result = solve({
+        "plates": [_floor(), wall],
+        "supports": [{"p": [1, 0, -1]}, {"p": [1, 2, -1]}, {"p": [1, 1, -1]}],
+    })
+    assert result["status"] == "ok"
+    assert sum(s["force"][2] for s in result["supports"]) == pytest.approx(
+        result["mass"] * 9.81, rel=1e-9
+    )
+
+
+def test_many_close_plates_do_not_take_quadratic_time():
+    import time
+
+    panels = [
+        _plate(k, [[k * 0.5, 0, 0], [k * 0.5, 1, 0], [k * 0.5, 1, 1], [k * 0.5, 0, 1]])
+        for k in range(190)
+    ] * 1
+    from anyfegame.solve import build
+
+    started = time.perf_counter()
+    build({"plates": panels, "gravity": False})
+    assert time.perf_counter() - started < 5.0

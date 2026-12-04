@@ -7,11 +7,13 @@ G0-G4: beams, plates, supports, loads, gravity, move tool, save/open, challenges
 Codex review round 1 (3 high, 6 medium) and round 2 (5 high, 8 medium) fixed, each
 with regression tests that fail on the reviewed commit. Round 3 has NOT been run.
 
-Contract decisions taken in round 2, for the owner to confirm:
-- Utilisation is an engineering check, not a certified peak stress (see the
-  module text in `src/anyfegame/solve.py`). Plates are a mesh estimate.
-- Anything that touches must meet at nodes or the pieces are refused.
-- Own weight is applied at the nodes.
+Owner decision 2026-12-04 after review round 4: build on a grid. Points on a
+0.25 m lattice, plate corners on 0.5 m, connections by exact arithmetic with no
+tolerances; this replaced the tolerance-based rules of rounds 1-3. Rotated
+plates and off-grid coordinates are gone.
+
+Contract points still to confirm: utilisation is an engineering check, not a
+certified peak stress; own weight is applied at the nodes.
 
 ## Next: G5 real time (owner requirement 2026-12-04)
 "This is a game. Close to real-time solves are needed. Presolving, warming,
@@ -20,7 +22,7 @@ premeshing etc."
 Baseline on the development PC (min of 5, whole `solve()` per change):
 - 3-beam portal: about 11 ms
 - 2x2 m plate on legs (294 DOF): 95 ms
-- 6x6 m plate on legs (1158 DOF): 918 ms
+- 6x6 m plate on legs (1158 DOF): 918 ms before the grid rewrite, 430 ms after
 - 310-beam frame (12444 DOF): about 850 ms
 
 Where the 6x6 plate time goes:
