@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import threading
 from pathlib import Path
 from typing import Any
 
-from fastapi import Body, FastAPI
+from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -17,6 +19,7 @@ from .sections import DEFAULT_MATERIAL, DEFAULT_SECTION, MATERIALS, SECTIONS
 from .solve import solve, warm_up
 
 WEB = Path(__file__).parent / "web"
+MAX_BODY = 2_000_000  # bytes
 
 app = FastAPI(title="ANYfeGame", version=__version__)
 
@@ -45,8 +48,18 @@ def info() -> dict[str, Any]:
 
 
 @app.post("/api/solve")
-def api_solve(pieces: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    return solve(pieces)
+async def api_solve(request: Request) -> dict[str, Any]:
+    # The body is parsed here: every bad request gets a plain refusal, never an error page.
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_BODY:
+            return {"status": "invalid", "message": "The model file is too large."}
+    try:
+        pieces = json.loads(bytes(body))
+    except (ValueError, RecursionError):
+        return {"status": "invalid", "message": "The request is not readable."}
+    return await run_in_threadpool(solve, pieces)
 
 
 @app.get("/")

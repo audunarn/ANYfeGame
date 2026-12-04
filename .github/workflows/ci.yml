@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-latest, python-version: "3.14"}
+          - {os: ubuntu-latest, python-version: "3.13"}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      # The ecosystem packages are not on PyPI at these versions: install pinned commits.
+      - name: Install the ecosystem packages
+        shell: bash
+        run: |
+          git config --global core.longpaths true  # ANYfeSolver has long paths
+          base=https://github.com/audunarn
+          python -m pip install "ANYgeometry @ git+$base/ANYgeometry@601baa9"
+          python -m pip install "ANYmaterial @ git+$base/ANYmaterial@3d01c58"
+          python -m pip install "ANYmesher @ git+$base/ANYmesh@bc63110"
+          python -m pip install "ANYfileio @ git+$base/ANYfileIO@64c8ac0"
+          python -m pip install "ANYfeSolver-results @ git+$base/ANYfeSolver@4f1549390#subdirectory=packages/results"
+          python -m pip install "ANYfeSolver @ git+$base/ANYfeSolver@4f1549390"
+      - run: python -m pip install -e ".[test]"
+      - run: python -m pip check
+      - run: python -m pytest -q -W ignore

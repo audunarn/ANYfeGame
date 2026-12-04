@@ -16,9 +16,9 @@ in N per m2 of plate acting straight down.
 Connections. Two points within POINT_TOL are one node. Beams are joined
 wherever they touch or cross. Everything else that touches must meet at
 nodes, or the pieces are refused, so nothing is solved as connected when it
-is not and nothing as separate when it looks joined:
+is not and nothing as separate when it looks joined. One rule covers every
+near miss: pieces closer than NEAR_TOL that are not joined are refused.
 
-* points closer than NEAR_TOL that are not one node are refused;
 * beams that run on top of each other are refused;
 * a beam or a plate edge that enters, leaves or crosses a plate must do so at
   one of that plate's grid points;
@@ -113,6 +113,16 @@ def _list(pieces: dict[str, Any], name: str) -> list[dict[str, Any]]:
     return items
 
 
+def _identifier(piece: dict[str, Any]) -> int | str | None:
+    """The piece id, echoed in the answer only if it is a plain integer or short text."""
+    value = piece.get("id")
+    if isinstance(value, int) and not isinstance(value, bool) and abs(value) < 2**53:
+        return value
+    if isinstance(value, str) and len(value) <= 64 and value.isprintable():
+        return value
+    return None
+
+
 def _choice(piece: dict[str, Any], field: str, default: str, table: dict, what: str) -> str:
     value = piece.get(field, default)
     if not isinstance(value, str) or value not in table:
@@ -121,7 +131,8 @@ def _choice(piece: dict[str, Any], field: str, default: str, table: dict, what: 
 
 
 def _count(length: float) -> int:
-    return max(1, math.ceil(length / MAX_SEGMENT - 1.0e-9))
+    # A span a rounding error over a whole number of pitches is not split further.
+    return max(1, math.ceil((length - NEAR_TOL) / MAX_SEGMENT))
 
 
 # ---------- nodes ----------
@@ -254,25 +265,25 @@ def _beam_contacts(ends: list[tuple[np.ndarray, np.ndarray]]) -> list[np.ndarray
         e = d2 - along_d[:, None] * unit
         qa = np.einsum("ij,ij->i", e, e)
         qb = 2.0 * np.einsum("ij,ij->i", c, e)
-        qc = np.einsum("ij,ij->i", c, c) - POINT_TOL**2
-        lo = np.zeros(len(a2))
-        hi = np.ones(len(a2))
         flat = qa < 1.0e-30
-        disc = qb * qb - 4.0 * qa * qc
-        inside = np.where(flat, qc < 0.0, disc > 0.0)
-        root = np.sqrt(np.maximum(disc, 0.0))
-        safe = np.where(flat, 1.0, 2.0 * qa)
-        lo = np.where(flat, lo, np.maximum(lo, (-qb - root) / safe))
-        hi = np.where(flat, hi, np.minimum(hi, (-qb + root) / safe))
-        # ... and beside this beam's own length: 0 <= along_r + s * along_d <= length.
+        root_a = np.where(flat, 1.0, 2.0 * qa)
         moving = np.abs(along_d) > 1.0e-30
         s0 = np.where(moving, -along_r / np.where(moving, along_d, 1.0), 0.0)
         s1 = np.where(moving, (length - along_r) / np.where(moving, along_d, 1.0), 0.0)
-        lo = np.where(moving, np.maximum(lo, np.minimum(s0, s1)), lo)
-        hi = np.where(moving, np.minimum(hi, np.maximum(s0, s1)), hi)
-        inside &= moving | ((along_r >= 0.0) & (along_r <= length))
-        if np.any(inside & ((hi - lo) * np.sqrt(ee) > MIN_ELEMENT)):
-            raise PieceError("Two beams lie on top of each other.")
+        beside = moving | ((along_r >= 0.0) & (along_r <= length))
+        # On the line for more than 1 mm, or merely near it for more than 20 mm.
+        for radius, longest in ((POINT_TOL, MIN_ELEMENT), (NEAR_TOL, 20.0 * MIN_ELEMENT)):
+            qc = np.einsum("ij,ij->i", c, c) - radius**2
+            disc = qb * qb - 4.0 * qa * qc
+            inside = np.where(flat, qc < 0.0, disc > 0.0) & beside
+            root = np.sqrt(np.maximum(disc, 0.0))
+            lo = np.where(flat, 0.0, np.maximum(0.0, (-qb - root) / root_a))
+            hi = np.where(flat, 1.0, np.minimum(1.0, (-qb + root) / root_a))
+            # ... and beside this beam's own length: 0 <= along_r + s * along_d <= length.
+            lo = np.where(moving, np.maximum(lo, np.minimum(s0, s1)), lo)
+            hi = np.where(moving, np.minimum(hi, np.maximum(s0, s1)), hi)
+            if np.any(inside & ((hi - lo) * np.sqrt(ee) > longest)):
+                raise PieceError("Two beams lie on top of each other.")
 
         denom = dd * ee - de * de
         skew = denom > 1.0e-12 * dd * ee
@@ -286,8 +297,10 @@ def _beam_contacts(ends: list[tuple[np.ndarray, np.ndarray]]) -> list[np.ndarray
         p = a[i] + s[:, None] * d[i]
         q = a2 + t[:, None] * d2
         gap = np.linalg.norm(p - q, axis=1)
-        hit = skew & (gap < POINT_TOL) & (s >= 0.0) & (s <= 1.0) & (t >= 0.0) & (t <= 1.0)
-        found.extend(p[hit])
+        within = skew & (s >= 0.0) & (s <= 1.0) & (t >= 0.0) & (t <= 1.0)
+        if np.any(within & (gap >= POINT_TOL) & (gap < NEAR_TOL)):
+            raise PieceError("Two beams pass less than 0.01 mm apart without meeting.")
+        found.extend(p[within & (gap < POINT_TOL)])
     return found
 
 
@@ -305,6 +318,8 @@ def _stations(a: np.ndarray, b: np.ndarray, others: np.ndarray) -> list[float]:
     if len(others):
         t = (others - a) @ d / (length * length)
         off = np.linalg.norm(a + t[:, None] * d - others, axis=1)
+        if np.any((off >= POINT_TOL) & (off < NEAR_TOL) & (t >= -same) & (t <= 1.0 + same)):
+            raise PieceError("A point is less than 0.01 mm from a beam without meeting it.")
         for x in sorted(float(x) for x in t[(off < POINT_TOL) & (t > same) & (t < 1.0 - same)]):
             if x - fixed[-1] > same:
                 fixed.append(x)
@@ -364,14 +379,19 @@ class _Plate:
         self.ny = max(2, _count(max(lengths[1], lengths[3])))
         if self.nx * self.ny > MAX_ELEMENTS:
             raise PieceError("plate: too large")
+        self.lo = np.min(c, axis=0) - NEAR_TOL
+        self.hi = np.max(c, axis=0) + NEAR_TOL
+        self.points: list[np.ndarray] = []
+        self.nodes: list[int] = []
+        self.elements: list[int] = []
+
+    def mesh(self) -> None:
+        """Make the grid points (only after the size of the whole model is checked)."""
+        c = self.corners
         u = np.linspace(0.0, 1.0, self.nx + 1)[None, :, None]
         v = np.linspace(0.0, 1.0, self.ny + 1)[:, None, None]
         grid = (1 - u) * (1 - v) * c[0] + u * (1 - v) * c[1] + u * v * c[2] + (1 - u) * v * c[3]
         self.points = [p for p in grid.reshape(-1, 3)]
-        self.lo = grid.reshape(-1, 3).min(axis=0) - NEAR_TOL
-        self.hi = grid.reshape(-1, 3).max(axis=0) + NEAR_TOL
-        self.nodes: list[int] = []
-        self.elements: list[int] = []
 
     def quad(self, index: int) -> list[int]:
         j, i = divmod(index, self.nx)
@@ -388,19 +408,27 @@ class _Plate:
         return points[index[:, 0]], points[index[:, 1]]
 
     def contains(self, p: np.ndarray) -> bool:
-        if abs(float(np.dot(p - self.corners[0], self.normal))) > POINT_TOL:
+        """True if p is on the plate or closer to it than NEAR_TOL."""
+        if abs(float(np.dot(p - self.corners[0], self.normal))) > NEAR_TOL:
             return False
         for k in range(4):
             side = float(np.dot(np.cross(self.edges[k], p - self.corners[k]), self.normal))
-            if side < -POINT_TOL * self.lengths[k]:
+            if side < -NEAR_TOL * self.lengths[k]:
                 return False
         return True
 
     def clip(self, p0: np.ndarray, p1: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Part of each segment p0-p1 that lies in the plate (within POINT_TOL).
+        """Part of each segment p0-p1 that lies in the plate or within NEAR_TOL of it.
 
-        Returns (first parameter, last parameter, any) per segment.
+        Returns (first parameter, last parameter, any) per segment. Where the
+        segment really lies in the plate the parameters are those of the plate
+        itself, so that they fall on its edges and grid points.
         """
+        lo, hi, hit = self._clip(p0, p1, NEAR_TOL)
+        exact_lo, exact_hi, exact = self._clip(p0, p1, 1.0e-9)
+        return np.where(exact, exact_lo, lo), np.where(exact, exact_hi, hi), hit
+
+    def _clip(self, p0: np.ndarray, p1: np.ndarray, pad: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         d = p1 - p0
         lo = np.zeros(len(p0))
         hi = np.ones(len(p0))
@@ -418,18 +446,18 @@ class _Plate:
 
         height0 = (p0 - self.corners[0]) @ self.normal
         slope = d @ self.normal
-        keep(height0 + POINT_TOL, slope)
-        keep(POINT_TOL - height0, -slope)
+        keep(height0 + pad, slope)
+        keep(pad - height0, -slope)
         for k in range(4):
             inward = np.cross(self.normal, self.edges[k]) / self.lengths[k]
-            keep((p0 - self.corners[k]) @ inward + POINT_TOL, d @ inward)
+            keep((p0 - self.corners[k]) @ inward + pad, d @ inward)
         return lo, hi, ok & (lo <= hi)
 
     def overlaps(self, other: "_Plate") -> bool:
         """True if the two plates lie in one plane and share some area."""
         if float(np.linalg.norm(np.cross(self.normal, other.normal))) > 1.0e-9:
             return False
-        if any(abs(float(np.dot(c - self.corners[0], self.normal))) > POINT_TOL for c in other.corners):
+        if any(abs(float(np.dot(c - self.corners[0], self.normal))) > NEAR_TOL for c in other.corners):
             return False
         mine, theirs = np.array(self.corners), np.array(other.corners)
         for plate in (self, other):
@@ -497,8 +525,12 @@ def build(pieces: dict[str, Any]):
         beam_materials.append(_choice(beam, "material", DEFAULT_MATERIAL, MATERIALS, "beam"))
         ends.append((a, b))
     plates = [_Plate(p) for p in plate_pieces]
-    if sum(plate.nx * plate.ny for plate in plates) > MAX_ELEMENTS:
+    size = sum(plate.nx * plate.ny for plate in plates)
+    size += sum(_count(float(np.linalg.norm(b - a))) for a, b in ends)
+    if size > MAX_ELEMENTS:
         raise PieceError("structure is too large")
+    for plate in plates:
+        plate.mesh()
     support_points = [_point(s.get("p"), "support") for s in supports]
     load_points = [_point(l.get("p"), "load") for l in loads]
     load_forces = [_vector(l.get("f"), "load force", MAX_FORCE) for l in loads]
@@ -579,7 +611,7 @@ def build(pieces: dict[str, Any]):
         mass += section["area"] * float(np.linalg.norm(b - a)) * MATERIALS[material_name]["density"]
         layout_beams.append(
             {
-                "id": beam.get("id"),
+                "id": _identifier(beam),
                 "section": section_name,
                 "material": material_name,
                 "nodes": chain,
@@ -589,11 +621,14 @@ def build(pieces: dict[str, Any]):
         )
 
     # Anything that touches a plate must do so at one of its grid points.
+    beam_nodes = np.array(sorted({n for beam in layout_beams for n in beam["nodes"]}), dtype=int)
+    beam_points = np.array([coords[n - 1] for n in beam_nodes])
     for plate in plates:
         own = set(plate.nodes)
-        for beam in layout_beams:
-            for n in beam["nodes"]:
-                if n not in own and plate.contains(coords[n - 1]):
+        if len(beam_nodes):
+            near = np.all((beam_points >= plate.lo) & (beam_points <= plate.hi), axis=1)
+            for n in beam_nodes[near]:
+                if int(n) not in own and plate.contains(coords[int(n) - 1]):
                     raise PieceError("A beam meets a plate between the plate's grid points.")
         for other in plates:
             if other is plate or not (np.all(plate.lo <= other.hi) and np.all(other.lo <= plate.hi)):
@@ -627,7 +662,7 @@ def build(pieces: dict[str, Any]):
             model.add_boundary_condition(
                 BoundaryCondition(name, [found], {"ux": 0.0, "uy": 0.0, "uz": 0.0})
             )
-        layout_supports.append({"id": s.get("id"), "node": found})
+        layout_supports.append({"id": _identifier(s), "node": found})
 
     for p, f in zip(load_points, load_forces):
         found = nodes.find(p)
@@ -737,7 +772,7 @@ def solve(pieces: dict[str, Any]) -> dict[str, Any]:
             return _refusal("unstable", "Unstable: non-finite stresses.")
         out_plates.append(
             {
-                "id": plate.piece.get("id"),
+                "id": _identifier(plate.piece),
                 "material": plate.material,
                 "thickness": plate.thickness,
                 "nx": plate.nx,

@@ -638,7 +638,19 @@ def test_plate_root_stress_is_not_hidden_by_sampling():
 def test_contact_with_a_plate_between_its_grid_points_is_refused():
     strip = _plate(1, [[0.15, 0, 0], [0.25, 0, 0], [0.25, 0.4, 0], [0.15, 0.4, 0]])
     base = {"supports": [{"id": 1, "p": [0.15, 0, 0], "kind": "fixed"}], "loads": []}
-    crossing = solve({**base, "plates": [strip], "beams": [_beam(2, [0.10, 0.20, 0], [0.50, 0.20, 0])]})
+    # y = 0.13 is between the strip's grid rows (0, 0.2, 0.4).
+    crossing = solve({**base, "plates": [strip], "beams": [_beam(2, [0.10, 0.13, 0], [0.50, 0.13, 0])]})
+    # Along the middle grid row the two share three nodes and carry load together.
+    along = solve({
+        **base,
+        "plates": [strip],
+        "beams": [_beam(2, [0.10, 0.20, 0], [0.50, 0.20, 0])],
+        "loads": [{"id": 5, "p": [0.50, 0.20, 0], "f": [0, 0, -1.0e3]}],
+    })
+    assert along["status"] == "ok"
+    assert along["supports"][0]["force"][2] == pytest.approx(
+        1.0e3 + along["mass"] * 9.81, rel=1e-9
+    )
     wall = _plate(3, [[0, 0.20, 0], [0.40, 0.20, 0], [0.40, 0.20, 0.4], [0, 0.20, 0.4]])
     tee = solve({**base, "plates": [strip, wall]})
     assert crossing["status"] == "invalid" and set(crossing) == {"status", "message"}
@@ -714,3 +726,82 @@ def test_more_malformed_input_is_refused():
     response = TestClient(app).post("/api/solve", content='{"beams":[{"a":[0,0,0],"b":[1,0,1e999]}]}',
                                     headers={"Content-Type": "application/json"})
     assert response.status_code in (200, 400, 422)
+
+
+# ---------- review findings (Codex round 3) ----------
+
+@pytest.mark.parametrize("y", [0.0, 1.0, 2.0])
+def test_beam_along_a_floor_grid_line_is_accepted(y):
+    pieces = {
+        "plates": [_plate(1, [[0, 0, 0], [2, 0, 0], [2, 2, 0], [0, 2, 0]])],
+        "beams": [_beam(2, [-1, y, 0], [3, y, 0])],
+        "supports": [{"id": 3, "p": [-1, y, 0], "kind": "fixed"}],
+        "loads": [],
+    }
+    assert solve(pieces)["status"] == "ok"
+
+
+def test_beam_along_a_rotated_floor_edge_is_accepted():
+    c, s = np.cos(0.5), np.sin(0.5)
+
+    def at(x, y):
+        return [float(c * x - s * y), float(s * x + c * y), 1.0]
+
+    pieces = {
+        "plates": [_plate(1, [at(0, 0), at(2, 0), at(2, 2), at(0, 2)])],
+        "beams": [_beam(2, at(-1, 0), at(3, 0))],
+        "supports": [{"id": 3, "p": at(-1, 0), "kind": "fixed"}],
+        "loads": [],
+    }
+    assert solve(pieces)["status"] == "ok"
+
+
+@pytest.mark.parametrize("gap", [2.0e-6, 5.0e-6, 9.0e-6])
+def test_near_misses_are_refused_for_every_kind_of_contact(gap):
+    plate = _plate(9, [[0, 0, 0], [2, 0, 0], [2, 2, 0], [0, 2, 0]])
+    base = _beam(1, [0, 0, 1], [3.1, 0, 1])
+    cases = {
+        "crossing": [base, _beam(2, [1, -1, 1 + gap], [1, 2, 1 + gap])],
+        "tee": [base, _beam(2, [1.3, 0, 1 + gap], [1.3, 2, 2])],
+        "parallel": [base, _beam(2, [0.5, 0, 1 + gap], [2.5, 0, 1 + gap])],
+    }
+    for name, beams in cases.items():
+        result = solve({"beams": beams, "supports": [{"p": [0, 0, 1]}], "loads": []})
+        assert result["status"] == "invalid", name
+    over_plate = {
+        "end on plate": [_beam(2, [0.7, 0.7, gap], [0.7, 0.7, 1])],
+        "flat over plate": [_beam(2, [-1, 0.7, gap], [3, 0.7, gap])],
+    }
+    for name, beams in over_plate.items():
+        result = solve({"plates": [plate], "beams": beams, "supports": [{"p": [0, 0, 0]}], "loads": []})
+        assert result["status"] == "invalid", name
+    wall = _plate(10, [[0, 0.7, gap], [2, 0.7, gap], [2, 0.7, 1], [0, 0.7, 1]])
+    result = solve({"plates": [plate, wall], "supports": [{"p": [0, 0, 0]}], "loads": []})
+    assert result["status"] == "invalid"
+
+
+def test_oversized_models_are_refused_before_meshing():
+    import tracemalloc
+
+    big = [[0, 0, 0], [50, 0, 0], [50, 100, 0], [0, 100, 0]]
+    tracemalloc.start()
+    result = solve({"plates": [_plate(k, big) for k in range(200)]})
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert result == {"status": "invalid", "message": "structure is too large"}
+    assert peak < 50_000_000
+    long = [_beam(k, [0, k, 0], [9000, k, 0]) for k in range(5)]
+    assert solve({"beams": long})["status"] == "invalid"
+
+
+def test_unreadable_bodies_and_odd_ids_never_give_500():
+    client = TestClient(app)
+    headers = {"Content-Type": "application/json"}
+    for body in ("[1e309]", "{", "", "[" * 200000, '"x"'):
+        response = client.post("/api/solve", content=body, headers=headers)
+        assert response.status_code == 200 and response.json()["status"] == "invalid", body[:10]
+    odd = ('{"beams":[{"id":1e999,"a":[0,0,0],"b":[1,0,0]}],'
+           '"supports":[{"id":{"x":1e999},"p":[0,0,0]}]}')
+    response = client.post("/api/solve", content=odd, headers=headers)
+    assert response.status_code == 200 and response.json()["status"] == "ok"
+    assert response.json()["beams"][0]["id"] is None

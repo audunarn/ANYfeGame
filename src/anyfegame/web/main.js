@@ -64,13 +64,17 @@ function validPieces(p) {
   for (const name of ["beams", "plates", "supports", "loads"]) {
     if (!Array.isArray(p[name]) || !p[name].every((x) => x && typeof x === "object")) return false;
   }
-  // Same size limit as the server, so a huge plate is never meshed here either.
+  // Same limits as the server, so a huge model is never meshed or drawn here either.
+  const inArea = (c) => c.every((x) => Math.abs(x) <= 1e4);
+  let elements = 0;
   const small = (q) => {
+    if (!q.corners.every(inArea)) return false;
     const c = q.corners.map(v3);
-    const nx = Math.max(c[0].distanceTo(c[1]), c[3].distanceTo(c[2])) / PITCH;
-    const ny = Math.max(c[1].distanceTo(c[2]), c[0].distanceTo(c[3])) / PITCH;
-    return nx * ny <= 20000;
+    elements += count(Math.max(c[0].distanceTo(c[1]), c[3].distanceTo(c[2])))
+      * count(Math.max(c[1].distanceTo(c[2]), c[0].distanceTo(c[3])));
+    return elements <= 20000;
   };
+  if (["beams", "plates", "supports", "loads"].some((name) => p[name].length > 2000)) return false;
   return p.beams.every((b) => isTriple(b.a) && isTriple(b.b))
     && p.plates.every((q) => Array.isArray(q.corners) && q.corners.length === 4 && q.corners.every(isTriple) && small(q))
     && p.supports.every((s) => isTriple(s.p))
@@ -189,7 +193,7 @@ function sectionOf(name) {
 }
 
 // ---------- plates (geometry shared with the server rules) ----------
-const count = (length) => Math.max(2, Math.ceil(length / PITCH - 1e-9));
+const count = (length) => Math.max(2, Math.ceil((length - 1e-5) / PITCH));
 function plateGrid(corners) {
   const c = corners.map(v3);
   const nx = count(Math.max(c[0].distanceTo(c[1]), c[3].distanceTo(c[2])));
@@ -783,6 +787,8 @@ function undo() {
   changed();
 }
 function example() {
+  endDrag();
+  chainStart = null;
   snapshot();
   let id = nextId;
   const s = $("section").value, m = $("material").value;
@@ -840,10 +846,14 @@ $("clear").addEventListener("click", () => {
 });
 $("save").addEventListener("click", saveFile);
 $("open").addEventListener("click", () => $("file").click());
+let fileRequest = 0;
 $("file").addEventListener("change", async () => {
   const file = $("file").files[0];
-  if (file) importText(await file.text());
+  const mine = ++fileRequest;
   $("file").value = "";
+  if (!file) return;
+  const text = await file.text();
+  if (mine === fileRequest) importText(text);   // the latest choice wins
 });
 $("mode").addEventListener("change", () => { const next = $("mode").value; $("mode").value = mode; save(); setMode(next); $("mode").blur(); });
 $("gravity").addEventListener("change", () => {
