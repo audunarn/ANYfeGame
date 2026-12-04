@@ -71,12 +71,46 @@ on the four cases.
   solve about 25 ms. No cheaper route without the solver.
 - Frame, load change: beam section forces about 120 ms (one solver call per
   element; no public batch call), model build about 40 ms.
-- **Two-stage answer** (not built): displacements could be sent after roughly
-  45 ms for the 6x6 m plate on a load change (estimate from the parts above).
-  It needs a decision: the shape would be shown before the stress and reaction
-  checks that can still refuse the answer.
 - Support and add-beam edits rebuild everything. Changing supports on the kept
   model, or editing it incrementally, was not tried.
 - Not taken: superposing unit-load answers (the stress recovery, which
   dominates, would still be needed); computing beam forces outside the solver
   (a second implementation of its formulas).
+
+## Shape first (two-stage answer)
+
+`/api/solve_stream` sends the deformed shape once the convergence, nullspace
+and finite-displacement checks have passed, then the usual final answer, from
+one solve. The stress and reaction checks come after the shape and can still
+refuse (owner decision 2026-12-04). `/api/solve` is unchanged, and the final
+answers on the four cases (fresh and kept, two loads each) are bit-identical to
+1b8f85a.
+
+Measured over HTTP on the same PC with `benchmarks/bench_http.py --repeat 15`
+(2026-12-04, own server on a free port, PC not reserved). Time from sending the
+request to the first line and to the end, ms, min / median. JSON parsing and
+drawing in the browser are not included. The last column is the same kind of
+edit through `/api/solve`.
+
+| case | edit | shape | final | `/api/solve` median |
+|---|---|---:|---:|---:|
+| portal | load | 4 / 15 | 7 / 17 | 24 |
+| | support | 9 / 12 | 12 / 12 | 31 |
+| | addbeam | 9 / 27 | 12 / 30 | 30 |
+| 2x2 m plate | load | 18 / 30 | 50 / 62 | 63 |
+| | support | 75 / 78 | 107 / 111 | 109 |
+| | addbeam | 63 / 79 | 96 / 110 | 110 |
+| 6x6 m plate | load | 58 / 76 | 198 / 208 | 203 |
+| | support | 281 / 309 | 413 / 440 | 444 |
+| | addbeam | 286 / 301 | 422 / 437 | 443 |
+| frame | load | 76 / 92 | 196 / 213 | 214 |
+| | support | 204 / 227 | 327 / 348 | 343 |
+| | addbeam | 210 / 225 | 333 / 350 | 341 |
+
+Small cases scatter widely between runs of one edit (min far below median);
+the cause was not examined. HTTP medians are also above the in-process
+`solve()` times at the top of this page.
+
+Against the proposed 150 ms to a first answer: met by the median for load
+changes on all four cases; still not met for structure edits of the 6x6 m
+plate (about 300 ms) and the frame (about 225 ms).

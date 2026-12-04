@@ -2,6 +2,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { loadBuild } from "./store.js";
+import { readAnswer } from "./stream.js";
 
 const $ = (id) => document.getElementById(id);
 const STORE = "anyfegame.pieces.v2";
@@ -46,7 +47,7 @@ let nextId = 1;
 let tool = "beam";
 let level = 0;
 let chainStart = null;      // first point while a beam or plate is being drawn
-let result = null;          // last solver answer for the current pieces
+let result = null;          // solver answer for the current pieces; "shape" until the final one
 let history = [];
 let info = { sections: [], materials: [] };
 let drag = null;            // move tool state while the button is down
@@ -298,9 +299,12 @@ const kN = (n) => `${(n / 1000).toFixed(Math.abs(n) < 9950 ? 1 : 0)} kN`;
 const kg = (m) => (m >= 10000 ? `${(m / 1000).toFixed(1)} t` : `${m.toFixed(m < 100 ? 1 : 0)} kg`);
 
 // ---------- drawing ----------
+// A "shape" message has displacements but no utilisation or reactions yet.
+const hasShape = (r) => !!r && (r.status === "ok" || r.status === "shape");
+
 function deformationScale() {
   const slider = Number($("scale").value);
-  if (!result || result.status !== "ok") return 1;
+  if (!hasShape(result)) return 1;
   if (slider === 0) {
     const max = result.max_displacement;
     const auto = max > 0 ? Math.min(500, Math.max(1, 0.3 / max)) : 1;
@@ -327,14 +331,15 @@ function redraw() {
   const moved = new Map();   // "x,y,z" -> displayed position, for supports and loads
   const key = (p) => p.map((c) => c.toFixed(4)).join(",");
   const grey = new THREE.Color(0x7a8797);
+  const unchecked = new THREE.Color(0xb8c4d6);   // deformed, stresses not yet known
 
-  if (ok) {
+  if (hasShape(result)) {
     for (const beam of result.beams) {
       const section = sectionOf(beam.section);
       const pts = beam.points.map((p, i) => v3(p).addScaledVector(v3(beam.disp[i]), scale));
       beam.points.forEach((p, i) => moved.set(key(p), pts[i]));
       for (let i = 0; i < pts.length - 1; i++) {
-        structure.add(tube(pts[i], pts[i + 1], section.width / 2, utilColor(beam.util[i]), section.shape));
+        structure.add(tube(pts[i], pts[i + 1], section.width / 2, ok ? utilColor(beam.util[i]) : unchecked, section.shape));
       }
       structure.add(new THREE.Line(
         new THREE.BufferGeometry().setFromPoints([v3(beam.points[0]), v3(beam.points.at(-1))]),
@@ -343,7 +348,7 @@ function redraw() {
     for (const plate of result.plates) {
       const pts = plate.points.map((p, i) => v3(p).addScaledVector(v3(plate.disp[i]), scale));
       plate.points.forEach((p, i) => moved.set(key(p), pts[i]));
-      structure.add(plateMesh(pts, plate.nx, plate.ny, plate.util.map(utilColor), 1));
+      structure.add(plateMesh(pts, plate.nx, plate.ny, ok ? plate.util.map(utilColor) : new Array(plate.nx * plate.ny).fill(unchecked), 1));
       structure.add(plateOutline(pts, plate.nx, plate.ny, 0x10151c));
     }
   } else {
@@ -423,6 +428,14 @@ function showStatus() {
     $("maxUtil").textContent = `${(r.max_utilisation * 100).toFixed(1)} %`;
     $("mass").textContent = kg(r.mass);
     $("size").textContent = `${parts}, ${r.dofs} DOF`;
+  } else if (r && r.status === "shape") {
+    el.className = "status";
+    el.textContent = "Checking stresses";
+    $("maxDisp").textContent = `${(r.max_displacement * 1000).toFixed(2)} mm`;
+    $("maxUtil").textContent = "-";
+    $("mass").textContent = kg(r.mass);
+    $("size").textContent = parts;
+    $("timing").textContent = "-";
   } else {
     el.className = r ? `status ${r.status}` : "status";
     el.textContent = r ? (r.message || r.status) : "Solving";
@@ -459,7 +472,7 @@ function showChallenge() {
   }));
   const bestKey = `anyfegame.best.${mode}`;
   let best = Number(localStorage.getItem(bestKey)) || null;
-  if (r && checks.every(([pass]) => pass)) {
+  if (ok && checks.every(([pass]) => pass)) {   // never scored from a shape
     if (!best || r.mass < best) { best = r.mass; localStorage.setItem(bestKey, String(best)); }
     $("status").textContent = `Solved with ${kg(r.mass)}`;
   } else if (r && r.status === "invalid" && /load: not on/.test(r.message || "")) {
@@ -475,24 +488,27 @@ async function solve() {
   inFlight = true;
   const sent = JSON.stringify(pieces);
   const start = performance.now();
+  // Only an answer for the pieces as they are now is shown.
+  const current = () => sent === JSON.stringify(pieces);
+  const show = (message) => { result = message; showStatus(); redraw(); };
   let answer;
   try {
-    const response = await fetch("/api/solve", {
+    const response = await fetch("/api/solve_stream", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: sent });
     if (!response.ok) throw new Error(`server answered ${response.status}`);
-    answer = await response.json();
+    answer = await readAnswer(response.body, (shape) => {
+      // A shape never takes the place of a final answer for the same pieces.
+      if (current() && (!result || result.status === "shape")) show(shape);
+    });
   } catch (error) {
     answer = { status: "error", message: `No answer from the solver: ${error.message}` };
   }
   inFlight = false;
-  if (sent === JSON.stringify(pieces)) {
-    // Only an answer for the pieces as they are now is shown.
-    result = answer;
+  if (current()) {
     const trip = performance.now() - start;
+    show(answer);   // a refusal removes the deformed shape
     $("timing").textContent = answer.status === "ok"
       ? `${(answer.solve_seconds * 1000).toFixed(1)} / ${trip.toFixed(0)} ms` : `- / ${trip.toFixed(0)} ms`;
-    showStatus();
-    redraw();
   }
   if (dirty) { dirty = false; solve(); }
 }

@@ -44,6 +44,11 @@ not resolved.
 
 The result is either ``status == "ok"`` with numbers, or a refusal
 (``"empty"``, ``"invalid"``, ``"unstable"``) with a message and no numbers.
+
+Before that answer, ``solve`` can hand a ``"shape"`` message to ``on_shape``:
+geometry, displacements, largest displacement and mass, once the convergence,
+nullspace and finite-displacement checks have passed. The stress and reaction
+checks still come after it and can refuse.
 """
 
 from __future__ import annotations
@@ -51,7 +56,7 @@ from __future__ import annotations
 import math
 import threading
 from fractions import Fraction
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 
@@ -679,7 +684,56 @@ def _loads_with_weight(weight: np.ndarray, model: Any, nodal: dict[int, np.ndarr
     return case
 
 
-def solve(pieces: dict[str, Any], *, reuse: bool = True) -> dict[str, Any]:
+def _shape(
+    model: Any, u: np.ndarray, layout: dict[str, Any]
+) -> tuple[list[dict], list[dict], float]:
+    """Beams and plates with their displaced nodes, and the largest displacement."""
+    dofs = model.mesh.dof_manager
+    coords = layout["coords"]
+    largest = 0.0
+
+    def nodes_out(nodes: list[int]) -> tuple[list, list]:
+        nonlocal largest
+        points = [coords[n - 1].tolist() for n in nodes]
+        disp = [u[dofs.get_node_dofs(n)][:3].tolist() for n in nodes]
+        largest = max(largest, max(float(np.linalg.norm(d)) for d in disp))
+        return points, disp
+
+    beams = []
+    for beam in layout["beams"]:
+        points, disp = nodes_out(beam["nodes"])
+        beams.append(
+            {
+                "id": beam["id"],
+                "section": beam["section"],
+                "material": beam["material"],
+                "points": points,
+                "disp": disp,
+            }
+        )
+    plates = []
+    for plate in layout["plates"]:
+        points, disp = nodes_out(plate.nodes)
+        plates.append(
+            {
+                "id": _identifier(plate.piece),
+                "material": plate.material,
+                "thickness": plate.thickness,
+                "nx": plate.nx,
+                "ny": plate.ny,
+                "points": points,
+                "disp": disp,
+            }
+        )
+    return beams, plates, largest
+
+
+OnShape = Callable[[dict[str, Any]], None]
+
+
+def solve(
+    pieces: dict[str, Any], *, reuse: bool = True, on_shape: OnShape | None = None
+) -> dict[str, Any]:
     """Solve the pieces. Never returns numbers for a failed or unstable solve.
 
     With ``reuse`` the solver model of an unchanged structure is kept from the
@@ -687,18 +741,26 @@ def solve(pieces: dict[str, Any], *, reuse: bool = True) -> dict[str, Any]:
     route assembles the same loads in another order, which at the edge of the
     solver's accuracy check can differ, so a refusal from it is never final:
     nothing stays kept and the fresh solve decides.
+
+    ``on_shape`` is called with the ``"shape"`` message ahead of the stress and
+    reaction work. It runs while the solve lock is held, so it must only hand
+    the message on and return. It can be called twice (kept route, then the
+    fresh solve): the later one counts. The returned answer is the same with
+    or without it.
     """
     used: list = []  # the cache key of the structure, once one is taken
-    result = _solve(pieces, reuse, used)
+    result = _solve(pieces, reuse, used, on_shape)
     if reuse and result["status"] == "unstable":
         with _SOLVE_LOCK:
             for key in used:
                 _CACHE.discard(key)
-        result = _solve(pieces, False, [])
+        result = _solve(pieces, False, [], on_shape)
     return result
 
 
-def _solve(pieces: dict[str, Any], reuse: bool, used: list) -> dict[str, Any]:
+def _solve(
+    pieces: dict[str, Any], reuse: bool, used: list, on_shape: OnShape | None
+) -> dict[str, Any]:
     try:
         model, load_case, layout = build(pieces)
     except _Empty as exc:
@@ -748,6 +810,17 @@ def _solve(pieces: dict[str, Any], reuse: bool, used: list) -> dict[str, Any]:
             u = np.asarray(u, dtype=float)
             if not np.all(np.isfinite(u)):
                 return _refusal("unstable", "Unstable: non-finite displacements.")
+            beams, plates, max_disp = _shape(model, u, layout)
+            if on_shape is not None and math.isfinite(max_disp):
+                on_shape(
+                    {
+                        "status": "shape",
+                        "beams": beams,
+                        "plates": plates,
+                        "max_displacement": max_disp,
+                        "mass": layout["mass"],
+                    }
+                )
             shell_ids = [eid for plate in layout["plates"] for eid in plate.elements]
             stresses = compute_stresses(model, u, element_ids=shell_ids) if shell_ids else {}
             reactions = _reactions(
@@ -766,17 +839,7 @@ def _solve(pieces: dict[str, Any], reuse: bool, used: list) -> dict[str, Any]:
             if entry is not None and not kept:
                 entry.close()
 
-    dofs = model.mesh.dof_manager
-    coords = layout["coords"]
-    max_disp = 0.0
     max_util = 0.0
-
-    def nodes_out(nodes: list[int]) -> tuple[list, list]:
-        nonlocal max_disp
-        points = [coords[n - 1].tolist() for n in nodes]
-        disp = [u[dofs.get_node_dofs(n)][:3].tolist() for n in nodes]
-        max_disp = max(max_disp, max(float(np.linalg.norm(d)) for d in disp))
-        return points, disp
 
     def util_out(values: list[float], fy: float) -> list[float] | None:
         nonlocal max_util
@@ -786,40 +849,19 @@ def _solve(pieces: dict[str, Any], reuse: bool, used: list) -> dict[str, Any]:
         max_util = max(max_util, max(values))
         return values
 
+    # New dicts: the shape message may still be on its way and gains no numbers.
     out_beams = []
-    for beam, stress in zip(layout["beams"], beam_values):
-        points, disp = nodes_out(beam["nodes"])
+    for beam, stress in zip(beams, beam_values):
         util = util_out(stress, MATERIALS[beam["material"]]["fy"])
         if util is None:
             return _refusal("unstable", "Unstable: non-finite stresses.")
-        out_beams.append(
-            {
-                "id": beam["id"],
-                "section": beam["section"],
-                "material": beam["material"],
-                "points": points,
-                "disp": disp,
-                "util": util,
-            }
-        )
+        out_beams.append({**beam, "util": util})
     out_plates = []
-    for plate, stress in zip(layout["plates"], plate_values):
-        points, disp = nodes_out(plate.nodes)
-        util = util_out(stress, MATERIALS[plate.material]["fy"])
+    for plate, stress in zip(plates, plate_values):
+        util = util_out(stress, MATERIALS[plate["material"]]["fy"])
         if util is None:
             return _refusal("unstable", "Unstable: non-finite stresses.")
-        out_plates.append(
-            {
-                "id": _identifier(plate.piece),
-                "material": plate.material,
-                "thickness": plate.thickness,
-                "nx": plate.nx,
-                "ny": plate.ny,
-                "points": points,
-                "disp": disp,
-                "util": util,
-            }
-        )
+        out_plates.append({**plate, "util": util})
     out_supports = []
     for support in layout["supports"]:
         r = np.asarray(reactions.get(support["node"], np.zeros(6)), dtype=float)

@@ -67,3 +67,9 @@ scratch. Open lows from review: a refusal can discard an entry another request
 has just stored (costs one rebuild); structures with a loose part are built
 twice before being refused. Next candidates: two-stage answer (shape first),
 coarse solve while dragging, then solver-side shell speed.
+
+## G5 slice 2: shape first (2026-12-04, local branch claude/g5-shape-first)
+Done: the deformed shape is sent and drawn before stresses and reactions
+(docs/PERF.md). A challenge is scored only from the final answer. Not yet
+reviewed independently or pushed. Next candidates: coarse solve while dragging,
+then solver-side shell speed and faster structure edits.

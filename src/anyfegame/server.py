@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
+import logging
 import os
 import threading
 from pathlib import Path
@@ -11,7 +13,7 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
@@ -47,19 +49,83 @@ def info() -> dict[str, Any]:
     }
 
 
-@app.post("/api/solve")
-async def api_solve(request: Request) -> dict[str, Any]:
+async def _read_pieces(request: Request) -> tuple[Any, dict[str, Any] | None]:
+    """The pieces of a request, or the refusal to answer with."""
     # The body is parsed here: every bad request gets a plain refusal, never an error page.
     body = bytearray()
     async for chunk in request.stream():
         body += chunk
         if len(body) > MAX_BODY:
-            return {"status": "invalid", "message": "The model file is too large."}
+            return None, {"status": "invalid", "message": "The model file is too large."}
     try:
         pieces = json.loads(bytes(body))
     except (ValueError, RecursionError):
-        return {"status": "invalid", "message": "The request is not readable."}
-    return await run_in_threadpool(solve, pieces)
+        return None, {"status": "invalid", "message": "The request is not readable."}
+    return pieces, None
+
+
+@app.post("/api/solve")
+async def api_solve(request: Request) -> dict[str, Any]:
+    pieces, refusal = await _read_pieces(request)
+    return refusal or await run_in_threadpool(solve, pieces)
+
+
+_FAILED = {"status": "error", "message": "The solver failed."}
+
+
+def _line(message: dict[str, Any]) -> bytes:
+    text = json.dumps(message, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    return (text + "\n").encode("utf-8")
+
+
+@app.post("/api/solve_stream")
+async def api_solve_stream(request: Request) -> StreamingResponse:
+    """One solve, answered as lines of JSON.
+
+    Any number of ``"shape"`` messages (the later one counts), then exactly one
+    final message: what ``/api/solve`` would answer. The solve runs in its own
+    thread and only queues messages, so a slow or vanished client never holds
+    the solve lock; the thread finishes and is given back either way.
+    """
+    pieces, refusal = await _read_pieces(request)
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+
+    def put(message: dict[str, Any]) -> None:
+        try:
+            loop.call_soon_threadsafe(queue.put_nowait, message)
+        except RuntimeError:  # the server is shutting down
+            pass
+
+    def work() -> None:
+        answer = _FAILED
+        try:
+            answer = solve(pieces, on_shape=put)
+        except Exception:
+            logging.getLogger(__name__).exception("solve failed")
+        finally:
+            put(answer)  # the stream always ends
+
+    if refusal is None:
+        loop.run_in_executor(None, work)
+    else:
+        queue.put_nowait(refusal)
+
+    async def lines():
+        while True:
+            message = await queue.get()
+            final = message.get("status") != "shape"
+            try:
+                data = _line(message)
+            except (TypeError, ValueError):
+                data, final = _line(_FAILED), True
+            yield data
+            if final:
+                return
+
+    return StreamingResponse(
+        lines(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store"}
+    )
 
 
 @app.get("/")
