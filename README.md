@@ -12,7 +12,23 @@ Test:
 
     .venv\Scripts\python.exe -m pytest -q
 
-State (0.0.1): beams (square and circular hollow sections, steel or aluminium), a move tool, save/open files, fixed and pinned supports, point
-loads, gravity, linear static. The server is stateless: the browser owns the
-pieces and posts them to `/api/solve`. A structure the solver cannot solve is
-reported as unstable with no numbers. three.js 0.160.0 (MIT) is vendored in `src/anyfegame/web/vendor`.
+State (0.1.0):
+
+- Pieces: beams (square and circular hollow sections, steel or aluminium), flat
+  plates (floors and walls, with an optional load per m2), fixed and pinned
+  supports, point loads, gravity. Linear static.
+- Tools: beam, supports, load, erase, move, plate; undo; save/open files.
+- Challenges: bridge, mast and wall crane, scored by mass.
+- The server is stateless: the browser owns the pieces and posts them to
+  `/api/solve`. Anything the solver cannot solve, and anything that only looks
+  connected (a beam meeting a plate between its grid points, beams lying on top
+  of each other), is refused with a message and no numbers.
+- Beam utilisation is an upper bound from the section forces (see `solve.py`);
+  plate utilisation is the solver's von Mises stress at its sampling points.
+- numba is required: without it the plate kernels run about 60 times slower.
+  The first plate solved on a machine compiles them once (about half a minute).
+- three.js 0.160.0 (MIT) is vendored in `src/anyfegame/web/vendor`.
+
+Measured on the development PC (rebuild and solve per change): 3-beam frame
+11 ms; 2x2 m plate on legs 0.1 s; 6x6 m plate on legs (1158 DOF) 0.6 s;
+310-beam frame (12444 DOF) about 0.8 s.

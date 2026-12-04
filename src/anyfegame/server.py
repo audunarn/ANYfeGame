@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -13,11 +14,15 @@ from fastapi.staticfiles import StaticFiles
 
 from . import __version__
 from .sections import DEFAULT_MATERIAL, DEFAULT_SECTION, MATERIALS, SECTIONS
-from .solve import solve
+from .solve import solve, warm_up
 
 WEB = Path(__file__).parent / "web"
 
 app = FastAPI(title="ANYfeGame", version=__version__)
+
+# Compile and load the solver kernels in the background so the first plate is not slow.
+# The very first run on a machine compiles them once (about half a minute).
+threading.Thread(target=warm_up, name="anyfegame-warm-up", daemon=True).start()
 
 
 @app.get("/api/info")

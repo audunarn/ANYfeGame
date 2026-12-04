@@ -43,3 +43,8 @@ kbd { display: inline-block; margin-right: 6px; padding: 0 5px; border-radius: 3
 #toast { position: fixed; left: 50%; bottom: 76px; transform: translateX(-50%); padding: 6px 12px;
   border-radius: 6px; background: #5c3c12; color: #ffd58a; opacity: 0; transition: opacity .2s; pointer-events: none; }
 #toast.show { opacity: 1; }
+#challenge { margin-top: 10px; padding-top: 8px; border-top: 1px solid #2c3948; }
+#challenge .title { font-size: 13px; }
+#checks div { margin: 2px 0; color: #ffb4a9; }
+#checks div.pass { color: #8ff0b2; }
+#settings { max-height: calc(100vh - 110px); overflow-y: auto; }

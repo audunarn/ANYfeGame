@@ -25,6 +25,7 @@ def _shs(b: float, t: float) -> dict:
         "label": f"SHS {b * 1000:g}x{t * 1000:g}",
         "shape": "shs",
         "width": b,
+        "wall": t,
         "props": {
             "area": b * b - inner * inner,
             "Iy": inertia,
@@ -44,6 +45,7 @@ def _chs(d: float, t: float) -> dict:
         "label": f"CHS {d * 1000:g}x{t * 1000:g}",
         "shape": "chs",
         "width": d,
+        "wall": t,
         "props": {
             "area": math.pi * (d * d - inner * inner) / 4.0,
             "Iy": inertia,

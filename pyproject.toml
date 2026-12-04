@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ANYfeGame"
-version = "0.0.1"
+version = "0.1.0"
 description = "Game-style 3D structure builder with live results from ANYfeSolver"
 requires-python = ">=3.11"
-dependencies = ["ANYfeSolver>=0.5.0", "numpy", "fastapi", "uvicorn"]
+dependencies = ["ANYfeSolver>=0.5.0", "numpy", "numba>=0.59", "fastapi", "uvicorn"]
 
 [project.optional-dependencies]
 test = ["pytest", "httpx"]
