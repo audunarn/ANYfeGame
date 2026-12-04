@@ -24,7 +24,9 @@ State (0.1.0):
 - Grid rules: every point is on a 0.25 m lattice; plates are rectangles along
   the axes, corners on the 0.5 m grid, sides at least 1 m. Connections are
   decided exactly: what shares a point is joined. A beam may meet a plate only
-  at the plate's grid points. Anything else is refused with no numbers.
+  at the plate's grid points. Connections on a beam closer than 1 mm, parts
+  without a support and more than 50 separate parts are refused. A refusal
+  carries no numbers.
 - Beam utilisation is an upper bound from the section forces (see `solve.py`);
   plate utilisation is the solver's von Mises stress at its sampling points.
 - numba is required: without it the plate kernels run about 60 times slower.

@@ -734,9 +734,35 @@ def test_many_close_plates_do_not_take_quadratic_time():
     panels = [
         _plate(k, [[k * 0.5, 0, 0], [k * 0.5, 1, 0], [k * 0.5, 1, 1], [k * 0.5, 0, 1]])
         for k in range(190)
-    ] * 1
+    ]
+    # A floor joins them into one part.
+    panels.append(_plate(999, [[0, 0, 0], [95, 0, 0], [95, 1, 0], [0, 1, 0]]))
     from anyfegame.solve import build
 
     started = time.perf_counter()
     build({"plates": panels, "gravity": False})
     assert time.perf_counter() - started < 5.0
+
+
+# ---------- review findings (Codex round 5) ----------
+
+def test_many_loose_parts_are_refused_before_the_solver_runs(monkeypatch):
+    import anyfesolver
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("solver must not run")
+
+    monkeypatch.setattr(anyfesolver, "solve_linear", forbidden)
+    beams = [_beam(k, [0, 0.25 * k, 0], [0.5, 0.25 * k, 0]) for k in range(200)]
+    loose = solve({"beams": beams})
+    assert loose == {"status": "invalid", "message": "Too many separate parts."}
+    held = solve({"beams": beams, "supports": [{"p": [0, 0.25 * k, 0]} for k in range(200)]})
+    assert held["status"] == "invalid"
+    few = solve({"beams": beams[:3], "supports": [{"p": [0, 0, 0]}]})
+    assert few["status"] == "unstable" and set(few) == {"status", "message"}
+
+
+def test_a_few_separate_supported_parts_still_solve():
+    beams = [_beam(k, [0, k, 0], [1, k, 0]) for k in range(5)]
+    result = solve({"beams": beams, "supports": [{"p": [0, k, 0]} for k in range(5)]})
+    assert result["status"] == "ok"

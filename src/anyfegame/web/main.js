@@ -86,8 +86,14 @@ function validPieces(p) {
 }
 // Keep only the known fields, so nothing odd in a file is carried along.
 function cleanPieces(p) {
+  // Each field must have its expected type; anything else is left out.
+  const types = {
+    id: "number", section: "string", material: "string", kind: "string",
+    thickness: "number", q: "number", locked: "boolean",
+  };
   const pick = (item, names) => Object.fromEntries(names
-    .filter((n) => ["number", "string", "boolean"].includes(typeof item[n]) || Array.isArray(item[n]))
+    .filter((n) => (n in types ? typeof item[n] === types[n]
+      : n === "corners" ? Array.isArray(item[n]) : isTriple(item[n])))
     .map((n) => [n, item[n]]));
   return {
     beams: p.beams.map((b) => pick(b, ["id", "a", "b", "section", "material"])),
@@ -117,6 +123,11 @@ function load() {
       for (const b of (stored && stored.beams) || []) b.section = OLD_SECTIONS[b.section] || b.section;
     }
     if (validPieces(stored)) pieces = cleanPieces(stored);
+    else if (stored) {
+      // Keep a build that no longer fits the rules: saving must not destroy it.
+      localStorage.setItem(`${storeKey()}.rejected`, JSON.stringify(stored));
+      toast("An older saved build does not fit the grid rules. It is kept, but not shown.");
+    }
   } catch { /* start fresh */ }
   if (mode !== "sandbox") pieces.gravity = true;
   renumber();
@@ -661,7 +672,9 @@ function dragTo(target) {
     else if (how.kind === "end") piece.p = [...next.beams[how.beam][how.end]];
     else if (how.kind === "span") {
       const a = v3(next.beams[how.beam].a), b = v3(next.beams[how.beam].b);
-      piece.p = arr(a.lerp(b, how.t));
+      // Remove rounding noise: a point that is on the grid must be exactly on it.
+      piece.p = arr(a.lerp(b, how.t)).map((c) =>
+        (Math.abs(c * 4 - Math.round(c * 4)) < 1e-6 ? Math.round(c * 4) / 4 : c));
     }
   };
   next.supports.forEach((s, i) => place(s, drag.supports[i]));
@@ -728,6 +741,9 @@ function saveFile() {
 function act() {
   const p = cursor.clone();
   const challenge = CHALLENGES[mode];
+  if (tool !== "move" && tool !== "erase" && !onGrid(arr(p), 0.25)) {
+    return toast("Outside the building area (100 m) or off the grid.");
+  }
   if (tool === "move") {
     startDrag();
   } else if (tool === "beam") {

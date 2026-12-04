@@ -23,6 +23,9 @@ tolerances: what shares a point is joined, nothing else is.
 * Plates that meet always share nodes (one common grid).
 * A beam may meet a plate only at the plate's grid points: where it ends on
   it, passes through it, or crosses its grid lines. Otherwise it is refused.
+* Two connections on one beam closer than 1 mm are refused: exact, but too
+  short an element to solve reliably.
+* Every separate part needs a support, and there can be at most MAX_PARTS.
 
 Utilisation is an engineering check, not a certified peak stress:
 
@@ -62,6 +65,7 @@ MAX_COORDINATE = 100.0  # m
 MIN_ELEMENT = 1.0e-3  # m, closest two separate connections on one beam
 MAX_ELEMENTS = 20000
 MAX_PIECES = 2000
+MAX_PARTS = 50  # separate parts; the solver's memory grows with their number
 MAX_PAIRS = 200000  # piece pairs examined for a connection
 MAX_FORCE = 1.0e12  # N
 THICKNESS_RANGE = (0.002, 1.0)  # m
@@ -346,6 +350,27 @@ class _Plate:
 
 # ---------- model ----------
 
+def _parts(nodes: int, groups: list[list[int]], supported: set[int]) -> tuple[int, int]:
+    """(number of separate parts, how many of them have no support).
+
+    ``groups`` are the node lists of the pieces; each piece is one connected set.
+    """
+    root = list(range(nodes + 1))
+
+    def find(n: int) -> int:
+        while root[n] != n:
+            root[n] = root[root[n]]
+            n = root[n]
+        return n
+
+    for group in groups:
+        for n in group[1:]:
+            root[find(n)] = find(group[0])
+    parts = {find(n) for n in range(1, nodes + 1)}
+    held = {find(n) for n in supported}
+    return len(parts), len(parts - held)
+
+
 def _candidates(lo: np.ndarray, hi: np.ndarray, other_lo: np.ndarray, other_hi: np.ndarray):
     """Indices of the boxes that touch the box lo..hi."""
     return np.nonzero(np.all((other_lo <= hi) & (other_hi >= lo), axis=1))[0]
@@ -585,7 +610,16 @@ def build(pieces: dict[str, Any]):
     if gravity:
         load_case.set_gravity(0.0, 0.0, -GRAVITY)
 
+    parts, loose = _parts(
+        len(coords),
+        [b["nodes"] for b in layout_beams] + [p.nodes for p in plates],
+        seen_supports,
+    )
+    if parts > MAX_PARTS:
+        raise PieceError("Too many separate parts.")
+
     layout = {
+        "loose": loose,
         "beams": layout_beams,
         "plates": plates,
         "supports": layout_supports,
@@ -610,6 +644,8 @@ def solve(pieces: dict[str, Any]) -> dict[str, Any]:
         return _refusal("empty", str(exc))
     except PieceError as exc:
         return _refusal("invalid", str(exc))
+    if layout["loose"]:
+        return _refusal("unstable", "Unstable: part of the structure has no support.")
 
     from anyfesolver import solve_linear
     from anyfesolver.assembly import compute_stresses
