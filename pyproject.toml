@@ -19,7 +19,7 @@ anyfegame = "anyfegame.server:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-anyfegame = ["web/*"]
+anyfegame = ["web/*", "web/vendor/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

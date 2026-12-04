@@ -3,7 +3,9 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
 const $ = (id) => document.getElementById(id);
-const STORE = "anyfegame.pieces.v1";
+const STORE = "anyfegame.pieces.v2";
+const OLD_STORE = "anyfegame.pieces.v1";
+const OLD_SECTIONS = { light: "shs100x5", medium: "shs200x8", heavy: "shs300x12" };
 
 // ---------- state ----------
 let pieces = { beams: [], supports: [], loads: [], gravity: true };
@@ -13,15 +15,26 @@ let level = 0;
 let chainStart = null;      // THREE.Vector3 while a beam is being drawn
 let result = null;          // last solver answer for the current pieces
 let history = [];
-let info = { fy: 355e6, sections: [] };
+let info = { sections: [], materials: [] };
+let drag = null;            // move tool state while the button is down
 
 function snapshot() { history.push(JSON.stringify(pieces)); if (history.length > 200) history.shift(); }
 function save() { localStorage.setItem(STORE, JSON.stringify(pieces)); }
 function load() {
   try {
-    const stored = JSON.parse(localStorage.getItem(STORE));
-    if (stored && Array.isArray(stored.beams)) pieces = stored;
+    let stored = JSON.parse(localStorage.getItem(STORE));
+    if (!stored) {
+      stored = JSON.parse(localStorage.getItem(OLD_STORE));
+      for (const b of (stored && stored.beams) || []) b.section = OLD_SECTIONS[b.section] || b.section;
+    }
+    if (validPieces(stored)) pieces = stored;
   } catch { /* start empty */ }
+  renumber();
+}
+function validPieces(p) {
+  return !!p && Array.isArray(p.beams) && Array.isArray(p.supports) && Array.isArray(p.loads);
+}
+function renumber() {
   const ids = [...pieces.beams, ...pieces.supports, ...pieces.loads].map((p) => p.id || 0);
   nextId = Math.max(0, ...ids) + 1;
 }
@@ -72,13 +85,14 @@ const preview = new THREE.Line(
 preview.visible = false;
 scene.add(preview);
 
-const unitCylinder = new THREE.CylinderGeometry(1, 1, 1, 10);
+const unitCylinder = new THREE.CylinderGeometry(1, 1, 1, 16);
+const unitBox = new THREE.BoxGeometry(2, 1, 2);
 const Y = new THREE.Vector3(0, 1, 0);
 const v3 = (a) => new THREE.Vector3(a[0], a[1], a[2]);
 const arr = (v) => [v.x, v.y, v.z];
 
-function tube(a, b, radius, color) {
-  const mesh = new THREE.Mesh(unitCylinder, new THREE.MeshStandardMaterial({ color, roughness: 0.6 }));
+function tube(a, b, radius, color, shape) {
+  const mesh = new THREE.Mesh(shape === "shs" ? unitBox : unitCylinder, new THREE.MeshStandardMaterial({ color, roughness: 0.6 }));
   const d = new THREE.Vector3().subVectors(b, a);
   const length = d.length();
   mesh.position.copy(a).addScaledVector(d, 0.5);
@@ -94,9 +108,8 @@ function utilColor(u) {
   return u < 0.5 ? c.lerpColors(lo, mid, u / 0.5) : c.lerpColors(mid, hi, (u - 0.5) / 0.5);
 }
 
-function sectionWidth(name) {
-  const s = info.sections.find((x) => x.name === name);
-  return s ? s.width : 0.2;
+function sectionOf(name) {
+  return info.sections.find((x) => x.name === name) || { width: 0.2, shape: "chs" };
 }
 
 // ---------- labels ----------
@@ -152,11 +165,12 @@ function redraw() {
 
   if (ok) {
     for (const beam of result.beams) {
-      const radius = sectionWidth(beam.section) / 2;
+      const section = sectionOf(beam.section);
+      const radius = section.width / 2;
       const pts = beam.points.map((p, i) => v3(p).addScaledVector(v3(beam.disp[i]), scale));
       beam.points.forEach((p, i) => moved.set(key(p), pts[i]));
       for (let i = 0; i < pts.length - 1; i++) {
-        structure.add(tube(pts[i], pts[i + 1], radius, utilColor(beam.util[i])));
+        structure.add(tube(pts[i], pts[i + 1], radius, utilColor(beam.util[i]), section.shape));
       }
       const ghost = new THREE.Line(
         new THREE.BufferGeometry().setFromPoints([v3(beam.points[0]), v3(beam.points.at(-1))]),
@@ -165,7 +179,8 @@ function redraw() {
     }
   } else {
     for (const beam of pieces.beams) {
-      structure.add(tube(v3(beam.a), v3(beam.b), sectionWidth(beam.section) / 2, 0x7a8797));
+      const section = sectionOf(beam.section);
+      structure.add(tube(v3(beam.a), v3(beam.b), section.width / 2, 0x7a8797, section.shape));
     }
   }
   const shown = (p) => moved.get(key(p)) || v3(p);
@@ -275,6 +290,7 @@ function updateCursor() {
   // Snap to a nearby beam end first, otherwise to the 1 m grid on the build level.
   let best = null, bestDistance = 14;
   for (const p of endpoints()) {
+    if (drag && p.distanceTo(drag.at) < 1e-6) continue;
     const s = screenOf(p);
     const d = Math.hypot(s.x - mouse.x, s.y - mouse.y);
     if (s.z < 1 && d < bestDistance) { best = p; bestDistance = d; }
@@ -290,6 +306,7 @@ function updateCursor() {
   cursorMesh.position.copy(cursor);
   dropLine.geometry.setFromPoints([cursor, new THREE.Vector3(cursor.x, cursor.y, 0)]);
   $("cursor").textContent = `${cursor.x}, ${cursor.y}, ${cursor.z}`;
+  if (drag) dragTo(cursor);
   preview.visible = tool === "beam" && chainStart !== null;
   if (preview.visible) preview.geometry.setFromPoints([chainStart, cursor]);
 }
@@ -332,13 +349,124 @@ function eraseAtMouse() {
   changed();
 }
 
+// ---------- move tool ----------
+function hasDuplicateOrEmptyBeam(beams) {
+  const seen = new Set();
+  for (const b of beams) {
+    if (samePoint(b.a, v3(b.b))) return true;
+    const k = [b.a.join(","), b.b.join(",")].sort().join("|");
+    if (seen.has(k)) return true;
+    seen.add(k);
+  }
+  return false;
+}
+function startDrag() {
+  let grab = null, bestDistance = 14;
+  const points = [...endpoints(), ...pieces.supports.map((s) => v3(s.p)), ...pieces.loads.map((l) => v3(l.p))];
+  for (const p of points) {
+    const s = screenOf(p);
+    const d = Math.hypot(s.x - mouse.x, s.y - mouse.y);
+    if (s.z < 1 && d < bestDistance) { grab = p; bestDistance = d; }
+  }
+  if (!grab) return toast("Grab a beam end, a support or a load.");
+  // Supports and loads either sit on the grabbed point, or ride along the beam they are on.
+  const attach = (p) => {
+    const q = v3(p);
+    if (q.distanceTo(grab) < 1e-6) return { kind: "grabbed" };
+    for (let i = 0; i < pieces.beams.length; i++) {
+      const a = v3(pieces.beams[i].a), d = v3(pieces.beams[i].b).sub(a);
+      const t = THREE.MathUtils.clamp(q.clone().sub(a).dot(d) / d.lengthSq(), 0, 1);
+      if (a.clone().addScaledVector(d, t).distanceTo(q) < 1e-6) {
+        if (t < 1e-9) return { kind: "end", beam: i, end: "a" };
+        if (t > 1 - 1e-9) return { kind: "end", beam: i, end: "b" };
+        return { kind: "span", beam: i, t };
+      }
+    }
+    return { kind: "free" };
+  };
+  drag = {
+    from: grab.clone(), at: grab.clone(), before: JSON.stringify(pieces), moved: false,
+    supports: pieces.supports.map((s) => attach(s.p)),
+    loads: pieces.loads.map((l) => attach(l.p)),
+  };
+}
+function dragTo(target) {
+  if (target.distanceTo(drag.at) < 1e-6) return;
+  const next = JSON.parse(drag.before);
+  const to = arr(target);
+  for (const b of next.beams) {
+    if (samePoint(b.a, drag.from)) b.a = to;
+    if (samePoint(b.b, drag.from)) b.b = to;
+  }
+  if (hasDuplicateOrEmptyBeam(next.beams)) return;
+  const place = (piece, how) => {
+    if (how.kind === "grabbed") piece.p = to;
+    else if (how.kind === "end") piece.p = [...next.beams[how.beam][how.end]];
+    else if (how.kind === "span") {
+      const a = v3(next.beams[how.beam].a), b = v3(next.beams[how.beam].b);
+      piece.p = arr(a.lerp(b, how.t));
+    }
+  };
+  next.supports.forEach((s, i) => place(s, drag.supports[i]));
+  next.loads.forEach((l, i) => place(l, drag.loads[i]));
+  pieces = next;
+  drag.at = target.clone();
+  drag.moved = true;
+  changed();
+}
+function endDrag() {
+  if (!drag) return;
+  const finished = drag;
+  drag = null;
+  if (!finished.moved) return;
+  const loose = [...pieces.supports, ...pieces.loads].some((x) => !onBeam(v3(x.p)));
+  const stacked = pieces.supports.some((s, i) => pieces.supports.some((o, j) => j < i && samePoint(o.p, v3(s.p))));
+  if (loose || stacked) {
+    pieces = JSON.parse(finished.before);
+    toast(loose ? "Supports and loads must sit on a beam." : "Two supports cannot share a point.");
+    changed();
+    return;
+  }
+  history.push(finished.before);
+}
+
+// ---------- files ----------
+function exportText() {
+  return JSON.stringify({ format: "anyfegame", version: 1, pieces }, null, 1);
+}
+function importText(text) {
+  let doc;
+  try { doc = JSON.parse(text); } catch { return toast("Not a readable file."); }
+  if (!doc || doc.format !== "anyfegame" || doc.version !== 1 || !validPieces(doc.pieces)) {
+    return toast("Not an ANYfeGame file.");
+  }
+  snapshot();
+  pieces = doc.pieces;
+  renumber();
+  chainStart = null;
+  $("gravity").checked = pieces.gravity !== false;
+  changed();
+}
+function saveFile() {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([exportText()], { type: "application/json" }));
+  link.download = "structure.anyfegame.json";
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
 function act() {
   const p = cursor.clone();
-  if (tool === "beam") {
+  if (tool === "move") {
+    startDrag();
+  } else if (tool === "beam") {
     if (!chainStart) { chainStart = p; return; }
     if (chainStart.distanceTo(p) < 1e-6) return;
+    const beam = { id: nextId, a: arr(chainStart), b: arr(p), section: $("section").value, material: $("material").value };
+    if (hasDuplicateOrEmptyBeam([...pieces.beams, beam])) return toast("There is already a beam there.");
     snapshot();
-    pieces.beams.push({ id: nextId++, a: arr(chainStart), b: arr(p), section: $("section").value });
+    nextId++;
+    pieces.beams.push(beam);
     chainStart = p;
     changed();
   } else if (tool === "fixed" || tool === "pinned") {
@@ -363,6 +491,7 @@ function act() {
 function setTool(name) {
   tool = name;
   chainStart = null;
+  drag = null;
   for (const b of document.querySelectorAll("#hotbar button")) b.classList.toggle("active", b.dataset.tool === name);
 }
 function setLevel(z) {
@@ -382,12 +511,12 @@ function undo() {
 function example() {
   snapshot();
   let id = nextId;
-  const s = $("section").value;
+  const s = $("section").value, m = $("material").value;
   pieces = {
     beams: [
-      { id: id++, a: [0, 0, 0], b: [0, 0, 3], section: s },
-      { id: id++, a: [0, 0, 3], b: [4, 0, 3], section: s },
-      { id: id++, a: [4, 0, 3], b: [4, 0, 0], section: s },
+      { id: id++, a: [0, 0, 0], b: [0, 0, 3], section: s, material: m },
+      { id: id++, a: [0, 0, 3], b: [4, 0, 3], section: s, material: m },
+      { id: id++, a: [4, 0, 3], b: [4, 0, 0], section: s, material: m },
     ],
     supports: [
       { id: id++, p: [0, 0, 0], kind: "fixed" },
@@ -409,10 +538,11 @@ canvas.addEventListener("pointerdown", (e) => {
   act();
   updateCursor();
 });
+window.addEventListener("pointerup", (e) => { if (e.button === 0) endDrag(); });
 canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 window.addEventListener("keydown", (e) => {
   if (e.target.tagName === "SELECT" || e.target.tagName === "INPUT") return;
-  const tools = { 1: "beam", 2: "fixed", 3: "pinned", 4: "load", 5: "erase" };
+  const tools = { 1: "beam", 2: "fixed", 3: "pinned", 4: "load", 5: "erase", 6: "move" };
   if (tools[e.key]) setTool(tools[e.key]);
   else if (e.key === "q" || e.key === "Q") setLevel(level - 1);
   else if (e.key === "e" || e.key === "E") setLevel(level + 1);
@@ -428,6 +558,13 @@ $("clear").addEventListener("click", () => {
   pieces = { beams: [], supports: [], loads: [], gravity: $("gravity").checked };
   chainStart = null;
   changed();
+});
+$("save").addEventListener("click", saveFile);
+$("open").addEventListener("click", () => $("file").click());
+$("file").addEventListener("change", async () => {
+  const file = $("file").files[0];
+  if (file) importText(await file.text());
+  $("file").value = "";
 });
 $("gravity").addEventListener("change", () => { snapshot(); pieces.gravity = $("gravity").checked; changed(); });
 $("load").addEventListener("input", () => { $("loadValue").textContent = `${$("load").value} kN`; });
@@ -453,7 +590,7 @@ window.anyfegame = {
   get pieces() { return pieces; },
   get result() { return result; },
   screenOf: (p) => screenOf(v3(p)),
-  setLevel, setTool,
+  setLevel, setTool, exportText, importText,
 };
 
 async function start() {
@@ -463,7 +600,9 @@ async function start() {
     info = await (await fetch("/api/info")).json();
     $("versions").textContent = `${info.version} · ANYfeSolver ${info.solver}`;
     $("section").replaceChildren(...info.sections.map((s) => new Option(s.label, s.name)));
-    $("section").value = "medium";
+    $("section").value = info.default_section;
+    $("material").replaceChildren(...info.materials.map((m) => new Option(m.label, m.name)));
+    $("material").value = info.default_material;
   } catch { toast("Server not reachable."); }
   $("gravity").checked = pieces.gravity !== false;
   setTool("beam");

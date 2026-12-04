@@ -2,7 +2,8 @@
 
 Pieces (plain JSON, SI units, z up):
 
-    {"beams":    [{"id": 1, "a": [x, y, z], "b": [x, y, z], "section": "medium"}],
+    {"beams":    [{"id": 1, "a": [x, y, z], "b": [x, y, z],
+                  "section": "shs200x8", "material": "steel"}],
      "supports": [{"id": 1, "p": [x, y, z], "kind": "fixed" | "pinned"}],
      "loads":    [{"id": 1, "p": [x, y, z], "f": [Fx, Fy, Fz]}],
      "gravity":  true}
@@ -19,7 +20,7 @@ from typing import Any
 
 import numpy as np
 
-from .sections import SECTIONS, STEEL
+from .sections import DEFAULT_MATERIAL, DEFAULT_SECTION, MATERIALS, SECTIONS
 
 MAX_SEGMENT = 0.5  # m, longest beam element
 POINT_TOL = 1.0e-6  # m, points closer than this are the same node
@@ -88,8 +89,10 @@ def build(pieces: dict[str, Any]):
         b = _point(beam.get("b"), "beam end")
         if float(np.linalg.norm(b - a)) < 1.0e-3:
             raise PieceError("beam: start and end coincide")
-        if beam.get("section", "medium") not in SECTIONS:
+        if beam.get("section", DEFAULT_SECTION) not in SECTIONS:
             raise PieceError(f"beam: unknown section {beam.get('section')!r}")
+        if beam.get("material", DEFAULT_MATERIAL) not in MATERIALS:
+            raise PieceError(f"beam: unknown material {beam.get('material')!r}")
         ends.append((a, b))
     support_points = [_point(s.get("p"), "support") for s in supports]
     load_points = [_point(l.get("p"), "load") for l in loads]
@@ -101,9 +104,9 @@ def build(pieces: dict[str, Any]):
     touch = [p for pair in ends for p in pair] + support_points + load_points
 
     model = FEModel("anyfegame")
-    model.add_material(
-        STEEL["name"], STEEL["E"], STEEL["nu"], density=STEEL["density"]
-    )
+    for name in sorted({beam.get("material", DEFAULT_MATERIAL) for beam in beams}):
+        m = MATERIALS[name]
+        model.add_material(name, m["E"], m["nu"], density=m["density"])
     node_ids: dict[tuple[int, int, int], int] = {}
     coords: list[np.ndarray] = []
 
@@ -120,8 +123,9 @@ def build(pieces: dict[str, Any]):
     layout_beams = []
     element_id = 0
     for beam, (a, b) in zip(beams, ends):
-        section_name = beam.get("section", "medium")
-        section = {k: v for k, v in SECTIONS[section_name].items() if k != "width"}
+        section_name = beam.get("section", DEFAULT_SECTION)
+        material_name = beam.get("material", DEFAULT_MATERIAL)
+        section = dict(SECTIONS[section_name]["props"])
         chain = [node(a + t * (b - a)) for t in _stations(a, b, touch)]
         elements = []
         for n1, n2 in zip(chain[:-1], chain[1:]):
@@ -129,11 +133,17 @@ def build(pieces: dict[str, Any]):
             if element_id > MAX_ELEMENTS:
                 raise PieceError("structure is too large")
             model.add_element(
-                element_id, BeamElement(element_id, [n1, n2], STEEL["name"], section)
+                element_id, BeamElement(element_id, [n1, n2], material_name, section)
             )
             elements.append(element_id)
         layout_beams.append(
-            {"id": beam.get("id"), "section": section_name, "nodes": chain, "elements": elements}
+            {
+                "id": beam.get("id"),
+                "section": section_name,
+                "material": material_name,
+                "nodes": chain,
+                "elements": elements,
+            }
         )
 
     layout_supports = []
@@ -198,13 +208,13 @@ def solve(pieces: dict[str, Any]) -> dict[str, Any]:
         reactions = compute_reactions(model, u, load_case)
 
     dofs = model.mesh.dof_manager
-    fy = STEEL["fy"]
     out_beams = []
     max_disp = 0.0
     max_util = 0.0
     for beam in layout["beams"]:
         points = [layout["coords"][n - 1].tolist() for n in beam["nodes"]]
         disp = [u[dofs.get_node_dofs(n)][:3].tolist() for n in beam["nodes"]]
+        fy = MATERIALS[beam["material"]]["fy"]
         util = []
         for element_id in beam["elements"]:
             value = float(np.max(np.abs(np.asarray(stresses[element_id]["von_mises"])))) / fy
@@ -214,7 +224,14 @@ def solve(pieces: dict[str, Any]) -> dict[str, Any]:
         max_disp = max(max_disp, max(float(np.linalg.norm(d)) for d in disp))
         max_util = max(max_util, max(util))
         out_beams.append(
-            {"id": beam["id"], "section": beam["section"], "points": points, "disp": disp, "util": util}
+            {
+                "id": beam["id"],
+                "section": beam["section"],
+                "material": beam["material"],
+                "points": points,
+                "disp": disp,
+                "util": util,
+            }
         )
     out_supports = []
     for support in layout["supports"]:

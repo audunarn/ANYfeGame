@@ -12,7 +12,7 @@ Test:
 
     .venv\Scripts\python.exe -m pytest -q
 
-State (0.0.1): beams (three hollow sections), fixed and pinned supports, point
+State (0.0.1): beams (square and circular hollow sections, steel or aluminium), a move tool, save/open files, fixed and pinned supports, point
 loads, gravity, linear static. The server is stateless: the browser owns the
 pieces and posts them to `/api/solve`. A structure the solver cannot solve is
-reported as unstable with no numbers. three.js is loaded from a CDN.
+reported as unstable with no numbers. three.js 0.160.0 (MIT) is vendored in `src/anyfegame/web/vendor`.

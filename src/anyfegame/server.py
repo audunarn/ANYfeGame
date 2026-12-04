@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
-from .sections import SECTION_LABELS, SECTIONS, STEEL
+from .sections import DEFAULT_MATERIAL, DEFAULT_SECTION, MATERIALS, SECTIONS
 from .solve import solve
 
 WEB = Path(__file__).parent / "web"
@@ -27,10 +27,14 @@ def info() -> dict[str, Any]:
     return {
         "version": __version__,
         "solver": anyfesolver.__version__,
-        "fy": STEEL["fy"],
+        "default_section": DEFAULT_SECTION,
+        "default_material": DEFAULT_MATERIAL,
         "sections": [
-            {"name": name, "label": SECTION_LABELS[name], "width": SECTIONS[name]["width"]}
-            for name in SECTIONS
+            {"name": name, "label": s["label"], "shape": s["shape"], "width": s["width"]}
+            for name, s in SECTIONS.items()
+        ],
+        "materials": [
+            {"name": name, "label": m["label"], "fy": m["fy"]} for name, m in MATERIALS.items()
         ],
     }
 

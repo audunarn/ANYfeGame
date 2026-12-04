@@ -4,20 +4,21 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from anyfegame.sections import SECTIONS, STEEL
+from anyfegame.sections import MATERIALS, SECTIONS
 from anyfegame.server import app
 from anyfegame.solve import solve
 
+STEEL = MATERIALS["steel"]
 E, NU = STEEL["E"], STEEL["nu"]
 G = E / (2.0 * (1.0 + NU))
 
 
-def _beam(i, a, b, section="medium"):
-    return {"id": i, "a": a, "b": b, "section": section}
+def _beam(i, a, b, section="shs200x8", material="steel"):
+    return {"id": i, "a": a, "b": b, "section": section, "material": material}
 
 
 def test_cantilever_tip_matches_timoshenko():
-    sec = SECTIONS["medium"]
+    sec = SECTIONS["shs200x8"]["props"]
     length, load = 3.0, 10.0e3
     pieces = {
         "beams": [_beam(1, [0, 0, 0], [length, 0, 0])],
@@ -37,9 +38,9 @@ def test_cantilever_tip_matches_timoshenko():
 
 
 def test_column_axial_shortening_and_reaction():
-    sec = SECTIONS["light"]
+    sec = SECTIONS["shs100x5"]["props"]
     pieces = {
-        "beams": [_beam(1, [0, 0, 0], [0, 0, 4], "light")],
+        "beams": [_beam(1, [0, 0, 0], [0, 0, 4], "shs100x5")],
         "supports": [{"id": 1, "p": [0, 0, 0], "kind": "fixed"}],
         "loads": [{"id": 1, "p": [0, 0, 4], "f": [0, 0, -50.0e3]}],
         "gravity": False,
@@ -51,9 +52,9 @@ def test_column_axial_shortening_and_reaction():
 
 
 def test_gravity_reactions_carry_the_weight():
-    sec = SECTIONS["heavy"]
+    sec = SECTIONS["shs300x12"]["props"]
     pieces = {
-        "beams": [_beam(1, [0, 0, 0], [6, 0, 0], "heavy")],
+        "beams": [_beam(1, [0, 0, 0], [6, 0, 0], "shs300x12")],
         "supports": [
             {"id": 1, "p": [0, 0, 0], "kind": "fixed"},
             {"id": 2, "p": [6, 0, 0], "kind": "pinned"},
@@ -153,7 +154,7 @@ def test_portal_frame_over_http_matches_direct_model():
     game = response.json()
     assert game["status"] == "ok"
 
-    section = {k: v for k, v in SECTIONS["medium"].items() if k != "width"}
+    section = dict(SECTIONS["shs200x8"]["props"])
     model = FEModel("direct")
     model.add_material("steel", E, NU, density=STEEL["density"])
     path = [(0.0, 0.0, 0.5 * i) for i in range(7)]
@@ -175,3 +176,73 @@ def test_portal_frame_over_http_matches_direct_model():
     chained = game["beams"][0]["disp"] + game["beams"][1]["disp"][1:] + game["beams"][2]["disp"][1:]
     assert np.allclose(np.array(chained), direct, rtol=1e-9, atol=1e-15)
     assert float(np.abs(direct).max()) > 1.0e-4
+
+
+def test_aluminium_chs_cantilever_uses_its_own_stiffness_and_yield():
+    sec = SECTIONS["chs219.1x8"]["props"]
+    alu = MATERIALS["aluminium"]
+    g = alu["E"] / (2.0 * (1.0 + alu["nu"]))
+    length, load = 2.0, 5.0e3
+    pieces = {
+        "beams": [_beam(1, [0, 0, 0], [0, length, 0], "chs219.1x8", "aluminium")],
+        "supports": [{"id": 1, "p": [0, 0, 0], "kind": "fixed"}],
+        "loads": [{"id": 1, "p": [0, length, 0], "f": [0, 0, -load]}],
+        "gravity": False,
+    }
+    result = solve(pieces)
+    assert result["status"] == "ok"
+    expected = load * length**3 / (3 * alu["E"] * sec["Iy"]) + load * length / (5 / 6 * g * sec["area"])
+    assert result["beams"][0]["disp"][-1][2] == pytest.approx(-expected, rel=1e-9)
+    steel = solve({**pieces, "beams": [_beam(1, [0, 0, 0], [0, length, 0], "chs219.1x8", "steel")]})
+    ratio = result["max_utilisation"] / steel["max_utilisation"]
+    # Same load, so nearly the same stress (recovery differs slightly with G/E): the
+    # utilisation scales with the yield strength of the material.
+    assert ratio == pytest.approx(STEEL["fy"] / alu["fy"], rel=1e-3)
+
+
+def test_mixed_materials_share_one_model():
+    pieces = {
+        "beams": [
+            _beam(1, [0, 0, 0], [2, 0, 0], "shs100x5", "steel"),
+            _beam(2, [2, 0, 0], [4, 0, 0], "shs100x5", "aluminium"),
+        ],
+        "supports": [{"id": 1, "p": [0, 0, 0], "kind": "fixed"}],
+        "loads": [{"id": 1, "p": [4, 0, 0], "f": [30.0e3, 0, 0]}],
+        "gravity": False,
+    }
+    result = solve(pieces)
+    assert result["status"] == "ok"
+    area = SECTIONS["shs100x5"]["props"]["area"]
+    expected = 30.0e3 * 2 / (E * area) + 30.0e3 * 2 / (MATERIALS["aluminium"]["E"] * area)
+    assert result["beams"][1]["disp"][-1][0] == pytest.approx(expected, rel=1e-9)
+
+
+def test_unknown_material_or_section_is_invalid():
+    base = {"supports": [{"id": 1, "p": [0, 0, 0], "kind": "fixed"}], "loads": []}
+    assert solve({**base, "beams": [_beam(1, [0, 0, 0], [1, 0, 0], "nope")]})["status"] == "invalid"
+    assert solve({**base, "beams": [_beam(1, [0, 0, 0], [1, 0, 0], material="wood")]})["status"] == "invalid"
+
+
+def test_save_file_round_trip_gives_identical_results():
+    """G3 acceptance: a saved and reloaded model solves to the same bits."""
+    import json
+
+    pieces = {
+        "beams": [
+            _beam(1, [0, 0, 0], [0, 0, 3], "chs219.1x8"),
+            _beam(2, [0, 0, 3], [4.25, 1.1, 3.7], "shs150x6.3", "aluminium"),
+            _beam(3, [4.25, 1.1, 3.7], [4, 0, 0]),
+        ],
+        "supports": [
+            {"id": 4, "p": [0, 0, 0], "kind": "fixed"},
+            {"id": 5, "p": [4, 0, 0], "kind": "pinned"},
+        ],
+        "loads": [{"id": 6, "p": [1.4166666666666667, 0.3666666666666667, 3.2333333333333334], "f": [1234.5, -0.1, -9876.5]}],
+        "gravity": True,
+    }
+    document = json.dumps({"format": "anyfegame", "version": 1, "pieces": pieces}, indent=1)
+    first = solve(pieces)
+    second = solve(json.loads(document)["pieces"])
+    assert first["status"] == "ok"
+    first.pop("solve_seconds"), second.pop("solve_seconds")
+    assert json.dumps(first) == json.dumps(second)

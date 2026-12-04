@@ -7,8 +7,8 @@
 <link rel="stylesheet" href="style.css">
 <script type="importmap">
 {"imports": {
-  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  "three": "./vendor/three.module.js",
+  "three/addons/controls/OrbitControls.js": "./vendor/OrbitControls.js"
 }}
 </script>
 </head>
@@ -29,6 +29,9 @@
 <div id="settings" class="panel">
   <label>Section
     <select id="section"></select>
+  </label>
+  <label>Material
+    <select id="material"></select>
   </label>
   <label>Load <b id="loadValue">10 kN</b>
     <input id="load" type="range" min="1" max="200" value="10">
@@ -53,7 +56,12 @@
     <button id="example">Example</button>
     <button id="clear">Clear</button>
   </div>
-  <div class="help">Left click: build. Right drag: orbit. Middle drag: pan. Wheel: zoom. Esc: stop a beam chain.</div>
+  <div class="buttons">
+    <button id="save">Save file</button>
+    <button id="open">Open file</button>
+    <input id="file" type="file" accept=".json,application/json" hidden>
+  </div>
+  <div class="help">Left click: build. Right drag: orbit. Middle drag: pan. Wheel: zoom. Esc: stop a beam chain. Move: drag a beam end, support or load.</div>
 </div>
 
 <div id="hotbar">
@@ -62,6 +70,7 @@
   <button data-tool="pinned"><kbd>3</kbd>Pinned support</button>
   <button data-tool="load"><kbd>4</kbd>Load</button>
   <button data-tool="erase"><kbd>5</kbd>Erase</button>
+  <button data-tool="move"><kbd>6</kbd>Move</button>
 </div>
 <div id="toast"></div>
 <script type="module" src="main.js"></script>
