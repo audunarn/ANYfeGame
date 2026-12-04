@@ -73,3 +73,7 @@ Done: the deformed shape is sent and drawn before stresses and reactions
 (docs/PERF.md). A challenge is scored only from the final answer. Not yet
 reviewed independently or pushed. Next candidates: coarse solve while dragging,
 then solver-side shell speed and faster structure edits.
+
+Open lows on the shape-first stream (G5 slice 2): a client that leaves while its
+worker waits for the solver lock itself still gets solved; if an executor thread
+fails to start, the rejected work may still run once.
