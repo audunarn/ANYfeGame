@@ -683,8 +683,20 @@ def solve(pieces: dict[str, Any], *, reuse: bool = True) -> dict[str, Any]:
     """Solve the pieces. Never returns numbers for a failed or unstable solve.
 
     With ``reuse`` the solver model of an unchanged structure is kept from the
-    previous call; without it everything is built and solved afresh.
+    previous call; without it everything is built and solved afresh. The kept
+    route assembles the same loads in another order, which at the edge of the
+    solver's accuracy check can differ, so a refusal from it is never final:
+    nothing stays kept and the fresh solve decides.
     """
+    result = _solve(pieces, reuse)
+    if reuse and result["status"] == "unstable":
+        with _SOLVE_LOCK:
+            _CACHE.clear()
+        result = _solve(pieces, False)
+    return result
+
+
+def _solve(pieces: dict[str, Any], reuse: bool) -> dict[str, Any]:
     try:
         model, load_case, layout = build(pieces)
     except _Empty as exc:

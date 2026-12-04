@@ -140,6 +140,8 @@ def main():
     parser.add_argument("--only", nargs="*", default=list(CASES))
     parser.add_argument("--kinds", nargs="*", default=["cold", "load", "support", "addbeam"])
     args = parser.parse_args()
+    if args.repeat < 1:
+        parser.error("--repeat must be at least 1")
     warm_up()
     print(f"{'case':8} {'edit':8} {'beams':>5} {'dofs':>6} {'min ms':>8} {'median':>8}")
     for name in args.only:

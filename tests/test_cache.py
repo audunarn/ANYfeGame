@@ -231,3 +231,33 @@ def test_concurrent_solves_get_their_own_answers():
         thread.join(timeout=60)
     for answer, fresh in zip(answers, expected):
         _assert_same(answer, fresh)
+
+
+def test_a_refusal_on_the_kept_route_is_settled_by_a_fresh_solve():
+    """Review finding: loads that cancel own weight were refused only on the kept route."""
+    from anyfegame import solve as module
+
+    def pieces(force):
+        return {
+            "beams": [{"a": [0, 0, 0], "b": [0, 0, 0.75], "section": "shs60x4", "material": "steel"}],
+            "supports": [{"p": [0, 0, 0]}, {"p": [0, 0, 0.75]}],
+            "loads": [{"p": [0, 0, 0.25], "f": force}],
+            "gravity": True,
+        }
+
+    module.solve(pieces([0, 0, -1]))
+    awkward = pieces([5e-324, 0, 25.87485600000001])
+    fresh = module.solve(awkward, reuse=False)
+    kept = module.solve(awkward)
+    assert fresh["status"] == "ok"
+    assert kept["status"] == fresh["status"]
+
+
+def test_a_late_refusal_leaves_nothing_kept(monkeypatch):
+    from anyfegame import solve as module
+
+    pieces = {"beams": [{"a": [0, 0, 0], "b": [0, 0, 2]}], "supports": [{"p": [0, 0, 0]}]}
+    monkeypatch.setattr(module, "_reactions", lambda *a, **k: {1: __import__("numpy").full(6, float("nan"))})
+    result = module.solve(pieces)
+    assert result["status"] == "unstable" and set(result) == {"status", "message"}
+    assert not module._CACHE.entries
