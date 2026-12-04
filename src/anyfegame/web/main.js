@@ -55,7 +55,12 @@ let drag = null;            // move tool state while the button is down
 function emptyPieces() { return { beams: [], plates: [], supports: [], loads: [], gravity: true }; }
 function snapshot() { history.push(JSON.stringify(pieces)); if (history.length > 200) history.shift(); }
 function storeKey(m = mode) { return m === "sandbox" ? STORE : `${STORE}:${m}`; }
-function save() { localStorage.setItem(storeKey(), JSON.stringify(pieces)); }
+// Stores whose old content could not be kept elsewhere: they are never written over.
+const protectedStores = new Set();
+function save() {
+  if (protectedStores.has(storeKey())) return;
+  try { localStorage.setItem(storeKey(), JSON.stringify(pieces)); } catch { toast("Autosave failed: use Save file."); }
+}
 
 const isTriple = (v) => Array.isArray(v) && v.length === 3 && v.every((c) => typeof c === "number" && Number.isFinite(c));
 // The grid rules of the server: points every 0.25 m, plate corners every 0.5 m.
@@ -88,11 +93,11 @@ function validPieces(p) {
 function cleanPieces(p) {
   // Each field must have its expected type; anything else is left out.
   const types = {
-    id: "number", section: "string", material: "string", kind: "string",
+    section: "string", material: "string", kind: "string",
     thickness: "number", q: "number", locked: "boolean",
   };
   const pick = (item, names) => Object.fromEntries(names
-    .filter((n) => (n in types ? typeof item[n] === types[n]
+    .filter((n) => (n === "id" ? ["number", "string"].includes(typeof item[n]) : n in types ? typeof item[n] === types[n]
       : n === "corners" ? Array.isArray(item[n]) : isTriple(item[n])))
     .map((n) => [n, item[n]]));
   return {
@@ -114,21 +119,34 @@ function challengeStart(id) {
   fresh.loads = CHALLENGES[id].loads.map((l) => ({ id: n++, p: [...l.p], f: [...l.f], locked: true }));
   return fresh;
 }
+// Keep a build that no longer fits the rules: saving must not destroy it.
+function keepRejected(text) {
+  const base = `${storeKey()}.rejected`;
+  let key = base;
+  for (let n = 2; localStorage.getItem(key) !== null && localStorage.getItem(key) !== text; n++) key = `${base}.${n}`;
+  try {
+    localStorage.setItem(key, text);
+    toast("An older saved build does not fit the grid rules. It is kept, but not shown.");
+  } catch {
+    protectedStores.add(storeKey());
+    toast("An older saved build cannot be shown. Autosave is off here so it is not lost.");
+  }
+}
 function load() {
   pieces = mode === "sandbox" ? emptyPieces() : challengeStart(mode);
+  let text = null;
   try {
-    let stored = JSON.parse(localStorage.getItem(storeKey()));
-    if (!stored && mode === "sandbox") {
-      stored = JSON.parse(localStorage.getItem(OLD_STORE));
-      for (const b of (stored && stored.beams) || []) b.section = OLD_SECTIONS[b.section] || b.section;
+    text = localStorage.getItem(storeKey());
+    if (!text && mode === "sandbox") text = localStorage.getItem(OLD_STORE);
+    const stored = JSON.parse(text);
+    if (stored && mode === "sandbox") {
+      for (const b of stored.beams || []) b.section = OLD_SECTIONS[b.section] || b.section;
     }
     if (validPieces(stored)) pieces = cleanPieces(stored);
-    else if (stored) {
-      // Keep a build that no longer fits the rules: saving must not destroy it.
-      localStorage.setItem(`${storeKey()}.rejected`, JSON.stringify(stored));
-      toast("An older saved build does not fit the grid rules. It is kept, but not shown.");
-    }
-  } catch { /* start fresh */ }
+    else if (text) keepRejected(text);
+  } catch {
+    if (text) keepRejected(text);
+  }
   if (mode !== "sandbox") pieces.gravity = true;
   renumber();
 }
