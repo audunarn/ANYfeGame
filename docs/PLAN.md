@@ -1,11 +1,12 @@
 # ANYfeGame plan and state
 
-Updated 2026-12-04. Local repo only, nothing pushed.
+Updated 2026-12-04.
 
 ## Done
 G0-G4: beams, plates, supports, loads, gravity, move tool, save/open, challenges.
-Codex review round 1 (3 high, 6 medium) and round 2 (5 high, 8 medium) fixed, each
-with regression tests that fail on the reviewed commit. Round 3 has NOT been run.
+Eight Codex review rounds; the last one has no high or medium findings. One low
+is open: an empty string in the v2 autosave hides an older v1 save (the v1 data
+stays in storage).
 
 Owner decision 2026-12-04 after review round 4: build on a grid. Points on a
 0.25 m lattice, plate corners on 0.5 m, connections by exact arithmetic with no
