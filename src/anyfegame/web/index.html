@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ANYfeGame</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{"imports": {
+  "three": "./vendor/three.module.js",
+  "three/addons/controls/OrbitControls.js": "./vendor/OrbitControls.js"
+}}
+</script>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="labels"></div>
+
+<div id="hud" class="panel">
+  <div class="title">ANYfeGame <span id="versions"></span></div>
+  <label>Mode
+    <select id="mode"></select>
+  </label>
+  <div id="status" class="status">Loading</div>
+  <div class="row"><span>Max deflection</span><b id="maxDisp">-</b></div>
+  <div class="row"><span>Max utilisation</span><b id="maxUtil">-</b></div>
+  <div class="row"><span>Mass</span><b id="mass">-</b></div>
+  <div class="row"><span>Model</span><b id="size">-</b></div>
+  <div class="row"><span>Solve / round trip</span><b id="timing">-</b></div>
+  <div class="legend"><i></i><span>0</span><span>50 %</span><span>100 % of yield</span></div>
+  <div id="challenge" hidden>
+    <div class="title" id="challengeTitle"></div>
+    <div class="help" id="challengeText"></div>
+    <div id="checks"></div>
+    <div class="row"><span>Best so far</span><b id="best">-</b></div>
+  </div>
+</div>
+
+<div id="settings" class="panel">
+  <label>Section
+    <select id="section"></select>
+  </label>
+  <label>Material
+    <select id="material"></select>
+  </label>
+  <label>Plate thickness
+    <select id="thickness">
+      <option value="0.006">6 mm</option>
+      <option value="0.01">10 mm</option>
+      <option value="0.02" selected>20 mm</option>
+      <option value="0.05">50 mm</option>
+    </select>
+  </label>
+  <label>Plate load <b id="qValue">0 kN/m2</b>
+    <input id="q" type="range" min="0" max="20" value="0">
+  </label>
+  <label>Load <b id="loadValue">10 kN</b>
+    <input id="load" type="range" min="1" max="200" value="10">
+  </label>
+  <label>Load direction
+    <select id="loadDir">
+      <option value="0,0,-1">Down</option>
+      <option value="1,0,0">+X</option>
+      <option value="-1,0,0">-X</option>
+      <option value="0,1,0">+Y</option>
+      <option value="0,-1,0">-Y</option>
+    </select>
+  </label>
+  <label>Deformation scale <b id="scaleValue">auto</b>
+    <input id="scale" type="range" min="0" max="100" value="0">
+  </label>
+  <label class="check"><input id="gravity" type="checkbox" checked> Gravity (G)</label>
+  <div class="row"><span>Build level (Q / E)</span><b id="level">0 m</b></div>
+  <div class="row"><span>Cursor</span><b id="cursor">-</b></div>
+  <div class="buttons">
+    <button id="undo">Undo</button>
+    <button id="example">Example</button>
+    <button id="clear">Clear</button>
+  </div>
+  <div class="buttons">
+    <button id="save">Save file</button>
+    <button id="open">Open file</button>
+    <input id="file" type="file" accept=".json,application/json" hidden>
+  </div>
+  <div class="help">Left click: build. Right drag: orbit. Middle drag: pan. Wheel: zoom. Esc: stop a beam chain. Move: drag a beam end, support or load. Plate: click two opposite corners (change level between them for a wall). Beams join a plate only at its 0.5 m grid points.</div>
+</div>
+
+<div id="hotbar">
+  <button data-tool="beam"><kbd>1</kbd>Beam</button>
+  <button data-tool="fixed"><kbd>2</kbd>Fixed support</button>
+  <button data-tool="pinned"><kbd>3</kbd>Pinned support</button>
+  <button data-tool="load"><kbd>4</kbd>Load</button>
+  <button data-tool="erase"><kbd>5</kbd>Erase</button>
+  <button data-tool="move"><kbd>6</kbd>Move</button>
+  <button data-tool="plate"><kbd>7</kbd>Plate</button>
+</div>
+<div id="toast"></div>
+<script type="module" src="main.js"></script>
+</body>
+</html>
