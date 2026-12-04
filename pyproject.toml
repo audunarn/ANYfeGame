@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ANYfeGame"
+version = "0.0.1"
+description = "Game-style 3D structure builder with live results from ANYfeSolver"
+requires-python = ">=3.11"
+dependencies = ["ANYfeSolver>=0.5.0", "numpy", "fastapi", "uvicorn"]
+
+[project.optional-dependencies]
+test = ["pytest", "httpx"]
+
+[project.scripts]
+anyfegame = "anyfegame.server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+anyfegame = ["web/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

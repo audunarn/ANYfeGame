@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ANYfeGame</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{"imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+}}
+</script>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="labels"></div>
+
+<div id="hud" class="panel">
+  <div class="title">ANYfeGame <span id="versions"></span></div>
+  <div id="status" class="status">Loading</div>
+  <div class="row"><span>Max deflection</span><b id="maxDisp">-</b></div>
+  <div class="row"><span>Max utilisation</span><b id="maxUtil">-</b></div>
+  <div class="row"><span>Model</span><b id="size">-</b></div>
+  <div class="row"><span>Solve / round trip</span><b id="timing">-</b></div>
+  <div class="legend"><i></i><span>0</span><span>50 %</span><span>100 % of yield</span></div>
+</div>
+
+<div id="settings" class="panel">
+  <label>Section
+    <select id="section"></select>
+  </label>
+  <label>Load <b id="loadValue">10 kN</b>
+    <input id="load" type="range" min="1" max="200" value="10">
+  </label>
+  <label>Load direction
+    <select id="loadDir">
+      <option value="0,0,-1">Down</option>
+      <option value="1,0,0">+X</option>
+      <option value="-1,0,0">-X</option>
+      <option value="0,1,0">+Y</option>
+      <option value="0,-1,0">-Y</option>
+    </select>
+  </label>
+  <label>Deformation scale <b id="scaleValue">auto</b>
+    <input id="scale" type="range" min="0" max="100" value="0">
+  </label>
+  <label class="check"><input id="gravity" type="checkbox" checked> Gravity (G)</label>
+  <div class="row"><span>Build level (Q / E)</span><b id="level">0 m</b></div>
+  <div class="row"><span>Cursor</span><b id="cursor">-</b></div>
+  <div class="buttons">
+    <button id="undo">Undo</button>
+    <button id="example">Example</button>
+    <button id="clear">Clear</button>
+  </div>
+  <div class="help">Left click: build. Right drag: orbit. Middle drag: pan. Wheel: zoom. Esc: stop a beam chain.</div>
+</div>
+
+<div id="hotbar">
+  <button data-tool="beam"><kbd>1</kbd>Beam</button>
+  <button data-tool="fixed"><kbd>2</kbd>Fixed support</button>
+  <button data-tool="pinned"><kbd>3</kbd>Pinned support</button>
+  <button data-tool="load"><kbd>4</kbd>Load</button>
+  <button data-tool="erase"><kbd>5</kbd>Erase</button>
+</div>
+<div id="toast"></div>
+<script type="module" src="main.js"></script>
+</body>
+</html>
