@@ -1,11 +1,10 @@
 // ANYfeGame browser client. World units are metres, z is up.
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { loadBuild } from "./store.js";
 
 const $ = (id) => document.getElementById(id);
 const STORE = "anyfegame.pieces.v2";
-const OLD_STORE = "anyfegame.pieces.v1";
-const OLD_SECTIONS = { light: "shs100x5", medium: "shs200x8", heavy: "shs300x12" };
 const PITCH = 0.5;          // plate grid pitch, same as the server
 const EPS = 1e-6;
 
@@ -119,33 +118,17 @@ function challengeStart(id) {
   fresh.loads = CHALLENGES[id].loads.map((l) => ({ id: n++, p: [...l.p], f: [...l.f], locked: true }));
   return fresh;
 }
-// Keep a build that no longer fits the rules: saving must not destroy it.
-function keepRejected(text) {
-  const base = `${storeKey()}.rejected`;
-  let key = base;
-  for (let n = 2; localStorage.getItem(key) !== null && localStorage.getItem(key) !== text; n++) key = `${base}.${n}`;
-  try {
-    localStorage.setItem(key, text);
-    toast("An older saved build does not fit the grid rules. It is kept, but not shown.");
-  } catch {
-    protectedStores.add(storeKey());
-    toast("An older saved build cannot be shown. Autosave is off here so it is not lost.");
-  }
-}
 function load() {
   pieces = mode === "sandbox" ? emptyPieces() : challengeStart(mode);
-  let text = null;
-  try {
-    text = localStorage.getItem(storeKey());
-    if (!text && mode === "sandbox") text = localStorage.getItem(OLD_STORE);
-    const stored = JSON.parse(text);
-    if (stored && mode === "sandbox") {
-      for (const b of stored.beams || []) b.section = OLD_SECTIONS[b.section] || b.section;
-    }
-    if (validPieces(stored)) pieces = cleanPieces(stored);
-    else if (text) keepRejected(text);
-  } catch {
-    if (text) keepRejected(text);
+  let storage = null;
+  try { storage = window.localStorage; } catch { /* storage is switched off */ }
+  const stored = loadBuild(storage, storeKey(), mode === "sandbox", validPieces);
+  if (stored.data) pieces = cleanPieces(stored.data);
+  if (stored.protect) {
+    protectedStores.add(storeKey());
+    toast("A saved build cannot be shown. Autosave is off here so it is not lost.");
+  } else if (stored.rejected) {
+    toast("An older saved build does not fit the grid rules. It is kept, but not shown.");
   }
   if (mode !== "sandbox") pieces.gravity = true;
   renumber();
